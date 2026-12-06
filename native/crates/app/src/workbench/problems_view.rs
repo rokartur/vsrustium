@@ -1219,4 +1219,60 @@ mod tests {
         assert_eq!(f32::from(badge.origin.y - row.origin.y), 3.);
         assert_eq!((f32::from(badge.size.width), f32::from(badge.size.height)), (19., 19.));
     }
+
+    /// viewsService.ts `OpenViewAction`: Cmd+Shift+M opens and focuses Problems in a closed panel last on the Debug Console.
+    #[gpui::test]
+    fn problems_toggle_leaves_the_panel_on_problems(cx: &mut gpui::TestAppContext) {
+        use std::path::Path;
+        use std::sync::{Arc, Mutex};
+
+        use crate::host_sync::HostSync;
+        use crate::languages::Languages;
+        use crate::theme::load_theme;
+        use crate::workbench::Workbench;
+        use config::workspace::Workspace;
+        use exthost::scan::scan_extension;
+        use storage::Storage;
+
+        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+        let theme = load_theme(&[themes], "Dark Modern").unwrap();
+        let dir = std::env::temp_dir().join(format!("code-gpui-problems-toggle-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.txt"), "one\n").unwrap();
+        let workspace = Workspace::open(dir.clone());
+        let (workbench, cx) = cx.add_window_view(|_, cx| {
+            let mut workbench = Workbench::new(theme, app_root.clone(), Some(workspace), Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx);
+            workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("keybindings.json"));
+            let storage = Arc::new(Mutex::new(Storage::in_memory()));
+            workbench.restore_profile_state(storage.clone(), storage);
+            workbench
+        });
+        workbench.update_in(cx, |workbench, window, cx| {
+            drop(workbench.execute_command("debug.toggleReplIgnoreFocus", Vec::new(), window, cx));
+        });
+        cx.run_until_parked();
+        workbench.update_in(cx, |workbench, _, _| assert!(workbench.panel_view_visible("workbench.panel.repl"), "the Debug Console opens first"));
+        workbench.update(cx, |workbench, cx| workbench.close_debug_console(cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes(&crate::keybindings::primary_keys("shift-secondary-m"));
+        cx.run_until_parked();
+        workbench.update_in(cx, |workbench, window, _cx| {
+            assert!(
+                workbench.panel_view_visible(crate::workbench::problems_view::MARKERS_CONTAINER_ID),
+                "the Problems view is visible"
+            );
+            assert_eq!(
+                workbench.active_container_in(crate::workbench::layout::Part::Panel),
+                Some(crate::workbench::problems_view::MARKERS_CONTAINER_ID),
+                "the panel shows the Problems tab"
+            );
+            assert!(workbench.problems_focus.is_focused(window), "the markers tree takes focus");
+        });
+        // The next key of `port/fixtures/ui-steps/dnd-1.json`.
+        cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-alt-b"));
+        cx.run_until_parked();
+        workbench.read_with(cx, |workbench, _| assert!(workbench.panel_view_visible(crate::workbench::problems_view::MARKERS_CONTAINER_ID), "the panel stays on Problems"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }

@@ -734,3 +734,190 @@ fn a_header_dragged_over_a_bar_item_shows_the_insert_line_on_its_side(cx: &mut T
     assert!(cx.debug_bounds("bar-insert-after").is_none());
     cx.simulate_mouse_up(header, gpui::MouseButton::Left, gpui::Modifiers::none());
 }
+
+/// compositeBarActions.ts `updateFromDragging`: the line's side flips only in the outer 40% zones.
+#[gpui::test]
+fn the_insert_line_keeps_its_side_until_the_pointer_enters_the_force_zone(cx: &mut TestAppContext) {
+    let (_workbench, cx) = open(Arc::new(Mutex::new(Storage::in_memory())), cx);
+    let header = cx.debug_bounds("pane-header-outline").unwrap().center();
+    let item = cx.debug_bounds(SCM_CONTAINER).unwrap();
+    let at = |fraction: f32| gpui::point(item.center().x, item.top() + item.size.height * fraction);
+    cx.simulate_mouse_down(header, gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.simulate_mouse_move(header + gpui::point(gpui::px(10.), gpui::px(0.)), gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.simulate_mouse_move(at(0.2), gpui::MouseButton::Left, gpui::Modifiers::none());
+    assert!(cx.debug_bounds("bar-insert-before").is_some(), "the top force zone shows the line above");
+    cx.simulate_mouse_move(at(0.55), gpui::MouseButton::Left, gpui::Modifiers::none());
+    assert!(cx.debug_bounds("bar-insert-before").is_some(), "past the midpoint but before the bottom force zone the line stays above");
+    cx.simulate_mouse_move(at(0.8), gpui::MouseButton::Left, gpui::Modifiers::none());
+    assert!(cx.debug_bounds("bar-insert-after").is_some(), "the bottom force zone shows the line below");
+    cx.simulate_mouse_up(header, gpui::MouseButton::Left, gpui::Modifiers::none());
+}
+
+/// compositeBarActions.ts `onDrop`: a drop takes the shown line's side, also past the item's midpoint.
+#[gpui::test]
+fn a_drop_takes_the_side_the_insert_line_shows(cx: &mut TestAppContext) {
+    let (workbench, cx) = open(Arc::new(Mutex::new(Storage::in_memory())), cx);
+    let explorer = cx.debug_bounds(EXPLORER_CONTAINER).unwrap().center();
+    let item = cx.debug_bounds(SCM_CONTAINER).unwrap();
+    let at = |fraction: f32| gpui::point(item.center().x, item.top() + item.size.height * fraction);
+    cx.simulate_mouse_down(explorer, gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.simulate_mouse_move(explorer + gpui::point(gpui::px(10.), gpui::px(0.)), gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.simulate_mouse_move(at(0.2), gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.simulate_mouse_move(at(0.55), gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.simulate_mouse_up(at(0.55), gpui::MouseButton::Left, gpui::Modifiers::none());
+    let bar: Vec<_> = workbench.read_with(cx, |workbench, _| workbench.activity_bar_containers().into_iter().map(|(id, _)| id).collect());
+    assert_eq!(bar[..3], [SEARCH_CONTAINER, EXPLORER_CONTAINER, SCM_CONTAINER]);
+}
+
+/// compositeBar.ts `CompositeBarDndCallbacks.onDrop`: a drop in front of the items goes first.
+#[gpui::test]
+fn a_drop_before_the_first_activity_item_goes_first(cx: &mut TestAppContext) {
+    let (workbench, cx) = open(Arc::new(Mutex::new(Storage::in_memory())), cx);
+    let first = cx.debug_bounds(EXPLORER_CONTAINER).unwrap();
+    let scm = cx.debug_bounds(SCM_CONTAINER).unwrap().center();
+    drag(scm, gpui::point(first.center().x, first.top() - gpui::px(1.)), cx);
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.activity_bar_containers()[0].0), SCM_CONTAINER);
+}
+
+/// panelpart.css: the panel's `.composite-bar-container` hugs its tabs, so the rest of the title shows no line.
+#[gpui::test]
+fn a_drag_over_the_panel_title_past_its_tabs_shows_no_line(cx: &mut TestAppContext) {
+    let (workbench, cx) = open(Arc::new(Mutex::new(Storage::in_memory())), cx);
+    workbench.update(cx, |workbench, cx| workbench.open_panel_view(MARKERS_CONTAINER_ID, cx));
+    cx.run_until_parked();
+    let title = cx.debug_bounds("pane-composite-title").unwrap();
+    let item = cx.debug_bounds(SEARCH_CONTAINER).unwrap().center();
+    let end = title.right_center() - gpui::point(gpui::px(6.), gpui::px(0.));
+    cx.simulate_mouse_down(item, gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.simulate_mouse_move(item + gpui::point(gpui::px(10.), gpui::px(0.)), gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.simulate_mouse_move(end, gpui::MouseButton::Left, gpui::Modifiers::none());
+    assert!(cx.debug_bounds("bar-insert-after").is_none() && cx.debug_bounds("bar-insert-before").is_none());
+    cx.simulate_mouse_up(end, gpui::MouseButton::Left, gpui::Modifiers::none());
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.container_location(SEARCH_CONTAINER)), Part::Panel, "the part takes the drop");
+}
+
+/// paneCompositePart.css `dragged-over-tail`: with overflowing items the line shows on the "..." item.
+#[gpui::test]
+fn a_drag_past_overflowing_items_shows_the_tail_line_on_the_overflow_item(cx: &mut TestAppContext) {
+    let (workbench, cx) = open(Arc::new(Mutex::new(Storage::in_memory())), cx);
+    let dir = std::env::temp_dir().join(format!("vsrustium-{}-{}", crate::test_name(), std::process::id()));
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.settings = Arc::new(Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
+        workbench.update_setting("workbench.activityBar.location", json!("top"));
+        for id in [MARKERS_CONTAINER_ID, crate::workbench::output_view::OUTPUT_VIEW_ID, "workbench.panel.repl", crate::workbench::terminal_view::TERMINAL_VIEW_ID, SCM_CONTAINER, DEBUG_CONTAINER] {
+            workbench.drop_composite(id, Part::AuxiliaryBar, None, window, cx);
+        }
+        workbench.set_part_hidden(Part::AuxiliaryBar, false, cx);
+    });
+    cx.simulate_resize(gpui::size(gpui::px(500.), gpui::px(700.)));
+    cx.run_until_parked();
+    let overflow = workbench.read_with(cx, |workbench, cx| workbench.drawn_action_bar_item_bounds("auxiliarybar-composite-bar", "additionalComposites.action", cx));
+    let item = cx.debug_bounds(SEARCH_CONTAINER).unwrap().center();
+    let end = gpui::point(overflow.right() + gpui::px(4.), overflow.center().y);
+    cx.simulate_mouse_down(item, gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.simulate_mouse_move(item + gpui::point(gpui::px(10.), gpui::px(0.)), gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.simulate_mouse_move(end, gpui::MouseButton::Left, gpui::Modifiers::none());
+    let line = cx.debug_bounds("bar-insert-after").expect("the tail line");
+    assert!(line.bottom() <= cx.debug_bounds("pane-composite-title").unwrap().top(), "the line is in the icon header");
+    assert_eq!(line.right(), overflow.right() + gpui::px(1.));
+    cx.simulate_mouse_up(end, gpui::MouseButton::Left, gpui::Modifiers::none());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// auxiliaryBarPart.css: `.composite-bar-container` and `.title-actions` each take half the room left of the global actions.
+#[gpui::test]
+fn the_secondary_side_bars_tail_zone_is_half_the_room_beside_the_global_actions(cx: &mut TestAppContext) {
+    let (workbench, cx) = open(Arc::new(Mutex::new(Storage::in_memory())), cx);
+    cx.simulate_resize(gpui::size(gpui::px(1800.), gpui::px(700.)));
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.drop_composite(crate::workbench::output_view::OUTPUT_VIEW_ID, Part::AuxiliaryBar, None, window, cx);
+        workbench.set_part_hidden(Part::AuxiliaryBar, false, cx);
+        workbench.set_auxiliary_bar_maximized(true, cx);
+    });
+    cx.run_until_parked();
+    let title = cx.debug_bounds("pane-composite-title").unwrap();
+    let global = cx.debug_bounds("workbench.action.toggleMaximizedAuxiliaryBar").unwrap();
+    assert!(global.right() <= title.right(), "{global:?}");
+    let edge = (title.left() + global.left()) / 2.;
+    let item = cx.debug_bounds(SEARCH_CONTAINER).unwrap().center();
+    cx.simulate_mouse_down(item, gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.simulate_mouse_move(item + gpui::point(gpui::px(10.), gpui::px(0.)), gpui::MouseButton::Left, gpui::Modifiers::none());
+    for (x, shows) in [(edge - gpui::px(2.), true), (edge + gpui::px(2.), false)] {
+        cx.simulate_mouse_move(gpui::point(x, title.center().y), gpui::MouseButton::Left, gpui::Modifiers::none());
+        assert_eq!(cx.debug_bounds("bar-insert-after").is_some(), shows, "at {x:?} of {title:?}, {global:?}");
+    }
+}
+
+/// dnd.ts `DelayedDragHandler`: a drop clears the 800ms timer, so the next drag over the item starts its own.
+#[gpui::test]
+fn a_drop_on_a_tab_clears_its_delayed_open(cx: &mut TestAppContext) {
+    let (workbench, cx) = open(Arc::new(Mutex::new(Storage::in_memory())), cx);
+    let output = crate::workbench::output_view::OUTPUT_VIEW_ID;
+    workbench.update(cx, |workbench, cx| workbench.open_panel_view(MARKERS_CONTAINER_ID, cx));
+    cx.run_until_parked();
+    let wait = |ms, cx: &mut gpui::VisualTestContext| {
+        cx.executor().advance_clock(std::time::Duration::from_millis(ms));
+        cx.run_until_parked();
+    };
+    let press = |from: gpui::Point<gpui::Pixels>, over, cx: &mut gpui::VisualTestContext| {
+        cx.simulate_mouse_down(from, gpui::MouseButton::Left, gpui::Modifiers::none());
+        cx.simulate_mouse_move(from + gpui::point(gpui::px(6.), gpui::px(0.)), gpui::MouseButton::Left, gpui::Modifiers::none());
+        cx.simulate_mouse_move(over, gpui::MouseButton::Left, gpui::Modifiers::none());
+    };
+    let center = |id, cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, cx| workbench.drawn_action_bar_item_bounds("panel-composite-bar", id, cx)).center();
+    let tab = center(output, cx);
+    // The active tab onto Output keeps Problems active.
+    press(center(MARKERS_CONTAINER_ID, cx), tab, cx);
+    wait(500, cx);
+    cx.simulate_mouse_up(tab, gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.run_until_parked();
+    let tab = center(output, cx);
+    press(tab, tab, cx);
+    wait(500, cx);
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.active_container_in(Part::Panel)), Some(MARKERS_CONTAINER_ID));
+    wait(400, cx);
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.active_container_in(Part::Panel)), Some(output));
+    cx.simulate_mouse_up(tab, gpui::MouseButton::Left, gpui::Modifiers::none());
+}
+
+/// compositeBar.ts `onDrop`: the end is the last of `visibleItems`, an unpinned one too; the line is on the last drawn item.
+#[gpui::test]
+fn a_drop_past_the_items_goes_after_an_unpinned_last_item(cx: &mut TestAppContext) {
+    let (workbench, cx) = open(Arc::new(Mutex::new(Storage::in_memory())), cx);
+    let ids = |workbench: &Workbench| workbench.activity_bar_containers().into_iter().map(|(id, _)| id).collect::<Vec<_>>();
+    let before = workbench.read_with(cx, |workbench, _| ids(workbench));
+    let [.., shown, hidden] = before[..] else { panic!("two items") };
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("show.toggleCompositePinned", vec![json!(hidden)], window, cx)));
+    cx.run_until_parked();
+    let manage = workbench.read_with(cx, |workbench, cx| workbench.drawn_action_bar_item_bounds("global-activity", "manage", cx));
+    let last = cx.debug_bounds(shown).unwrap();
+    let explorer = cx.debug_bounds(EXPLORER_CONTAINER).unwrap().center();
+    let gap = gpui::point(last.center().x, (last.bottom() + manage.top()) / 2.);
+    cx.simulate_mouse_down(explorer, gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.simulate_mouse_move(explorer + gpui::point(gpui::px(10.), gpui::px(0.)), gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.simulate_mouse_move(gap, gpui::MouseButton::Left, gpui::Modifiers::none());
+    assert_eq!(cx.debug_bounds("bar-insert-after").expect("the tail line").bottom(), last.bottom());
+    cx.simulate_mouse_up(gap, gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(workbench.read_with(cx, |workbench, _| ids(workbench)).last(), Some(&EXPLORER_CONTAINER));
+}
+
+/// compositeBar.ts `CompositeBarDndCallbacks.onDragOver`: past the items the line shows on the last one.
+#[gpui::test]
+fn a_drag_past_the_last_activity_item_shows_the_tail_line(cx: &mut TestAppContext) {
+    let (workbench, cx) = open(Arc::new(Mutex::new(Storage::in_memory())), cx);
+    let header = cx.debug_bounds("pane-header-outline").unwrap().center();
+    let last_id = workbench.read_with(cx, |workbench, _| {
+        let unpinned = workbench.unpinned_containers(Part::SideBar);
+        workbench.activity_bar_containers().into_iter().rev().find(|(id, _)| !unpinned.iter().any(|other| other == id)).unwrap().0
+    });
+    let manage = workbench.read_with(cx, |workbench, cx| workbench.drawn_action_bar_item_bounds("global-activity", "manage", cx));
+    let item = cx.debug_bounds(last_id).unwrap();
+    let gap = gpui::point(item.center().x, (item.bottom() + manage.top()) / 2.);
+    cx.simulate_mouse_down(header, gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.simulate_mouse_move(header + gpui::point(gpui::px(10.), gpui::px(0.)), gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.simulate_mouse_move(gap, gpui::MouseButton::Left, gpui::Modifiers::none());
+    let after = cx.debug_bounds("bar-insert-after").expect("the tail line on the last item");
+    assert_eq!((after.size.width, after.size.height, after.bottom()), (item.size.width, gpui::px(2.), item.bottom()));
+    cx.simulate_mouse_up(header, gpui::MouseButton::Left, gpui::Modifiers::none());
+}

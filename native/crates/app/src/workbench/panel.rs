@@ -21,6 +21,8 @@ use super::view_locations::{is_generated_container, location_code};
 use crate::commands::Outcome;
 use crate::menus::MenuAction;
 
+/// The "..." item of a composite bar.
+pub(super) const OVERFLOW_ITEM: &str = "additionalComposites.action";
 /// paneCompositePart.ts `ACTIVE_PANEL_SETTINGS_KEY` of the panel and of the secondary side bar, in workspace storage.
 const ACTIVE_PANEL_KEY: &str = "workbench.panelpart.activepanelid";
 const ACTIVE_AUXILIARY_BAR_KEY: &str = "workbench.auxiliarybar.activepanelid";
@@ -62,7 +64,10 @@ pub struct NumberBadge {
 #[derive(Default)]
 struct CompositeBar {
     title_bounds: Rc<Cell<Bounds<Pixels>>>,
+    /// The active view's title actions with their separator, empty without them.
     actions_bounds: Rc<Cell<Bounds<Pixels>>>,
+    /// The part's global actions.
+    global_actions_bounds: Rc<Cell<Bounds<Pixels>>>,
     /// The active view whose title actions `actions_bounds` measured: a layout is kept only once they are its own.
     actions_view: Cell<Option<&'static str>>,
     overflow_bounds: Rc<Cell<Bounds<Pixels>>>,
@@ -89,6 +94,8 @@ pub(super) struct Panel {
     pub(super) delayed_drag_open: Option<(&'static str, gpui::Task<()>)>,
     /// The bar and item a drag can drop on, and whether before it: compositeBarActions.ts `updateFromDragging`.
     pub(super) bar_insert: Option<(&'static str, &'static str, bool)>,
+    /// The same for the line at a bar's end: leaving an item does not clear it.
+    pub(super) bar_end_insert: Option<(&'static str, String, bool)>,
 }
 
 /// A part title's action bars (actionbar.ts), one tab stop each: the composite bar's tabs and the global actions.
@@ -468,9 +475,10 @@ impl Workbench {
             }
         }
         if !overflowing.is_empty() {
-            tabs.push(self.action_bar_item(tabs_bar, "additionalComposites.action", self.panel_overflow_action(part, overflowing, cx), cx).into_any_element());
+            let line = (self.panel.bar_end_insert.as_ref().is_some_and(|(bar, key, before)| *bar == tabs_bar && key == OVERFLOW_ITEM && !before) && cx.has_active_drag()).then(|| self.bar_insert_line(tabs_bar, part, false));
+            tabs.push(self.action_bar_item(tabs_bar, OVERFLOW_ITEM, self.panel_overflow_action(part, overflowing, cx), cx).children(line).into_any_element());
         }
-        let drop_feedback = active.is_none() && self.panel.drop_target == Some(part);
+        let drop_feedback = active.is_none() && self.panel.drop_target == Some(part) && cx.has_active_drag();
         let (content, view_actions) = match active {
             Some(container) => self.panel_container_content(container, window, cx),
             None => (self.empty_pane_message(drop_feedback).into_any_element(), None),
@@ -502,9 +510,9 @@ impl Workbench {
                 workbench.drop_view_on_location(dragged.id, part, None, cx);
             }));
         let Some(footer) = icon_bar else {
-            return card.child(self.with_bar_end_drop(self.pane_composite_title(part, tabs, view_actions, actions, drop_feedback, cx), part, cx)).child(content);
+            return card.child(self.pane_composite_title(part, tabs, view_actions, actions, drop_feedback, cx)).child(content);
         };
-        let strip = self.with_bar_end_drop(self.icon_composite_strip(part, tabs, footer, cx), part, cx);
+        let strip = self.with_bar_end_drop(title_bars(part)[0], self.icon_composite_strip(part, tabs, footer, cx), part, cx);
         let label = active.and_then(|container| self.part_tabs(part).into_iter().find(|tab| tab.id == container)).map(|tab| self.view_header_text(tab.title, false));
         let title = self.icon_bar_title(part, label, view_actions, actions, drop_feedback, cx);
         match footer {
@@ -570,6 +578,7 @@ impl Workbench {
     /// bar's, and the title actions.
     fn icon_bar_title(&self, part: Part, label: Option<String>, view_actions: Option<(&'static str, AnyElement)>, actions: Vec<GlobalAction>, drop_feedback: bool, cx: &mut Context<Self>) -> Div {
         let background = if drop_feedback { self.color("editorGroup.dropBackground") } else { self.color("sideBar.background") };
+        let (view_actions, global_actions) = self.pane_composite_actions(part, view_actions, actions, cx);
         let label = label.map(|label| div().min_w_0().truncate().pl(px(8.)).line_height(px(TITLE_HEIGHT)).text_size(px(12.)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(self.foreground_or("sideBarTitle.foreground")).child(label));
         div()
             .relative()
@@ -581,7 +590,8 @@ impl Workbench {
             .bg(background)
             .debug_selector(|| "pane-composite-title".into())
             .children(label)
-            .child(self.pane_composite_actions(part, view_actions, actions, cx))
+            .child(view_actions.ml_auto())
+            .child(global_actions)
     }
 
     /// The container's content and title actions: a single view merged into it (its body, its actions in the
@@ -650,6 +660,12 @@ impl Workbench {
         let bottom_line = div().absolute().bottom_0().left_0().right_0().h(px(1.)).bg(self.connected_pane_tab_border());
         let bar = self.composite_bar(part);
         let background = if drop_feedback { self.color("editorGroup.dropBackground") } else { self.tab_strip_background() };
+        // auxiliaryBarPart.css: `.composite-bar-container` and `.title-actions` share the room beside the global
+        // actions; the panel's hugs its tabs.
+        let grows = part == Part::AuxiliaryBar;
+        let (view_actions, global_actions) = self.pane_composite_actions(part, view_actions, actions, cx);
+        let view_actions = if grows { div().flex().flex_1().justify_end().child(view_actions) } else { view_actions.ml_auto() };
+        let tab_bar = self.action_bar(tabs_bar, false, div().h_full().flex().when(grows, |bar| bar.flex_1()).children(tabs), cx);
         div()
             .relative()
             .h(px(TITLE_HEIGHT))
@@ -664,20 +680,22 @@ impl Workbench {
             .when(!self.compact_density(), |title| title.rounded_t(px(8.)))
             .child(bottom_line)
             .child(size_tracker(bar.title_bounds.clone()))
-            .child(self.action_bar(tabs_bar, false, div().h_full().flex().children(tabs), cx))
-            .child(self.pane_composite_actions(part, view_actions, actions, cx))
+            .child(self.with_bar_end_drop(tabs_bar, tab_bar, part, cx))
+            .child(view_actions)
+            .child(global_actions)
     }
 
-    /// The active view's title actions, a separator (actionbar.css `.separator`) and the part's global actions.
-    fn pane_composite_actions(&self, part: Part, view_actions: Option<(&'static str, AnyElement)>, actions: Vec<GlobalAction>, cx: &mut Context<Self>) -> Div {
+    /// The active view's title actions with a separator (actionbar.css `.separator`) after them, and the part's
+    /// global actions: siblings in the title, as `.title-actions` and `.global-actions` are.
+    fn pane_composite_actions(&self, part: Part, view_actions: Option<(&'static str, AnyElement)>, actions: Vec<GlobalAction>, cx: &mut Context<Self>) -> (Div, Div) {
         let global_bar = title_bars(part)[1];
         let foreground = self.color("icon.foreground");
         let bar = self.composite_bar(part);
         // The actions keep their width: the tab layout measures them, so they must not shrink for tabs that overflow.
-        div().relative().flex_none().ml_auto().h_full().flex().items_center().gap(px(4.)).child(size_tracker(bar.actions_bounds.clone())).when_some(view_actions, |bar, (view, view_actions)| {
-                // The bar's 4px gap is the separator's right margin.
-                bar.child(self.action_bar(view, false, div().flex().items_center().child(view_actions), cx)).child(div().w(px(1.)).h(px(16.)).ml(px(4.)).bg(self.color("disabledForeground")))
-            }).child(self.action_bar(global_bar, false, div().flex().items_center().gap(px(4.)).children(actions.into_iter().map(|(icon, title, command, toggled)| {
+        let view_actions = div().relative().flex_none().h_full().flex().items_center().gap(px(4.)).child(size_tracker(bar.actions_bounds.clone())).when_some(view_actions, |bar, (view, view_actions)| {
+            bar.child(self.action_bar(view, false, div().flex().items_center().child(view_actions), cx)).child(div().w(px(1.)).h(px(16.)).mx(px(4.)).bg(self.color("disabledForeground")))
+        });
+        let global_actions = div().relative().flex_none().h_full().flex().items_center().child(size_tracker(bar.global_actions_bounds.clone())).child(self.action_bar(global_bar, false, div().flex().items_center().gap(px(4.)).children(actions.into_iter().map(|(icon, title, command, toggled)| {
                 let toggled_background = self.theme.color("actionBar.toggledBackground").unwrap_or(self.color("inputOption.activeBackground"));
                 let action = self.icon(icon, 22., 16., foreground).id(command).debug_selector(move || command.to_owned()).rounded(px(4.)).cursor_pointer().when(toggled, |action| action.bg(toggled_background)).child(self.action_hover(title, command, HoverOptions::managed())).on_click(cx.listener(
                     move |workbench, _, window, cx| {
@@ -685,7 +703,8 @@ impl Workbench {
                     },
                 ));
                 self.action_bar_item(global_bar, command, action, cx)
-            })), cx))
+            })), cx));
+        (view_actions, global_actions)
     }
 
     /// A composite bar tab (`.action-item` with 16px padding); the checked one is the part's own fill, connected to
@@ -858,7 +877,7 @@ impl Workbench {
         // box counts at its 200px resting width: the reference lays the tabs out on resize, not when the box grows on focus.
         let filter = f32::from(bar.filter_bounds.replace(Bounds::default()).size.width);
         let filter_basis = if filter > 0. { FILTER_MAX_WIDTH } else { 0. };
-        let other_actions = f32::from(bar.actions_bounds.get().size.width) - filter;
+        let other_actions = f32::from(bar.actions_bounds.get().size.width + bar.global_actions_bounds.get().size.width) - filter;
         let key = (title, tabs.iter().map(|(id, _)| *id).collect(), active, filter > 0.);
         let cached = bar.tab_layout.borrow().as_ref().filter(|(cached, actions, _)| *cached == key && other_actions <= *actions + 0.5).map(|(_, _, shown)| shown.clone());
         let shown = match cached {
@@ -929,7 +948,7 @@ impl Workbench {
         let bounds = self.composite_bar(part).overflow_bounds.clone();
         let foreground = self.foreground_or("panelTitle.inactiveForeground");
         div()
-            .id("additionalComposites.action")
+            .id(OVERFLOW_ITEM)
             .relative()
             .h_full()
             .px(px(3.))
@@ -937,7 +956,7 @@ impl Workbench {
             .items_center()
             .cursor_pointer()
             .child(self.icon("ellipsis", 22., 16., foreground))
-            .child(self.action_hover("Additional Views", "additionalComposites.action", HoverOptions::instant()))
+            .child(self.action_hover("Additional Views", OVERFLOW_ITEM, HoverOptions::instant()))
             .child(super::output_view::bounds_tracker(bounds.clone()))
             .on_mouse_down(MouseButton::Left, cx.listener({
                 let (actions, bounds) = (actions.clone(), bounds.clone());

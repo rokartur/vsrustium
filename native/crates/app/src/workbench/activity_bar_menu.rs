@@ -81,8 +81,18 @@ fn composite_container(item: &'static str) -> &'static str {
     if item == TESTING_ITEM { TESTING_CONTAINER } else { item }
 }
 
-fn before_in(bar: &str, bounds: Bounds<Pixels>, pointer: Point<Pixels>) -> bool {
-    if bar == "activity" { pointer.y <= bounds.center().y } else { pointer.x <= bounds.center().x }
+/// compositeBarActions.ts `updateFromDragging`: the outer 40% zones force the side, between them `last` stays.
+fn before_in(bar: &str, bounds: Bounds<Pixels>, pointer: Point<Pixels>, last: Option<bool>) -> bool {
+    let (pos, start, end) = if bar == "activity" {
+        (pointer.y, bounds.top(), bounds.bottom())
+    } else {
+        (pointer.x, bounds.left(), bounds.right())
+    };
+    let size = end - start;
+    let force_before = pos <= start + size * 0.4;
+    let force_after = pos > end - size * 0.4;
+    let prefer_before = pos <= start + size * 0.5;
+    force_before || (prefer_before && last.is_none()) || (!force_after && last == Some(true))
 }
 
 fn composite_arg(args: &[Value]) -> Option<&'static str> {
@@ -378,35 +388,38 @@ impl Workbench {
         crate::codicons::svg_path(&self.app_root, crate::symbol_icons::svg_name(codicon)).to_string_lossy().into_owned().into()
     }
 
-    /// compositeBarActions.ts `onDrop` on an item: the composite goes before it when the pointer is in the item's first
-    /// half along the bar (`updateFromDragging`'s `preferTop` and `preferLeft`), where the insert line shows.
+    /// compositeBarActions.ts `onDrop` on an item: the composite goes to the side where the insert line shows.
     pub(super) fn with_composite_drop(&self, item: Stateful<Div>, bar: &'static str, id: &'static str, part: Part, cx: &mut Context<Self>) -> Stateful<Div> {
-        let insert = self.panel.bar_insert.filter(|&(insert_bar, insert_id, _)| insert_bar == bar && insert_id == id && cx.has_active_drag());
-        let line = insert.map(|(.., before)| self.bar_insert_line(bar, part, before));
+        let shows = |insert_bar: &str, insert_id: &str| insert_bar == bar && insert_id == id && cx.has_active_drag();
+        let end = self.panel.bar_end_insert.as_ref().filter(|(insert_bar, insert_id, _)| shows(insert_bar, insert_id)).map(|(.., before)| *before);
+        let insert = end.or_else(|| self.panel.bar_insert.filter(|(insert_bar, insert_id, _)| shows(insert_bar, insert_id)).map(|(.., before)| before));
+        let line = insert.map(|before| self.bar_insert_line(bar, part, before));
         item.on_drag_move(cx.listener(move |workbench, event: &DragMoveEvent<DraggedComposite>, _, cx| {
             let over = event.bounds.contains(&event.event.position);
             workbench.track_delayed_drag_open(part, id, over, cx);
             // compositeBar.ts `canDrop`: a composite over its own item in its own bar has no feedback.
             let dragged = event.drag(cx).id;
             let accepts = workbench.container_location(dragged) != part || dragged != composite_container(id);
-            workbench.track_bar_insert(bar, id, (over && accepts).then(|| before_in(bar, event.bounds, event.event.position)), cx);
+            workbench.track_bar_insert(bar, id, (over && accepts).then(|| workbench.side_before(bar, id, event.bounds, event.event.position)), cx);
         }))
         .on_drag_move(cx.listener(move |workbench, event: &DragMoveEvent<super::view_panes::DraggedPane>, _, cx| {
             let over = event.bounds.contains(&event.event.position);
             workbench.track_delayed_drag_open(part, id, over, cx);
             let accepts = workbench.can_move_view(event.drag(cx).id);
-            workbench.track_bar_insert(bar, id, (over && accepts).then(|| before_in(bar, event.bounds, event.event.position)), cx);
+            workbench.track_bar_insert(bar, id, (over && accepts).then(|| workbench.side_before(bar, id, event.bounds, event.event.position)), cx);
         }))
         .on_drop(cx.listener(move |workbench, dragged: &DraggedComposite, window, cx| {
             cx.stop_propagation();
-            workbench.panel.bar_insert = None;
             let before = workbench.drops_before(bar, id, window, cx);
+            workbench.panel.bar_insert = None;
+            workbench.panel.delayed_drag_open = None;
             workbench.drop_composite(dragged.id, part, Some((id, before)), window, cx);
         }))
         .on_drop(cx.listener(move |workbench, dragged: &super::view_panes::DraggedPane, window, cx| {
             cx.stop_propagation();
-            workbench.panel.bar_insert = None;
             let before = workbench.drops_before(bar, id, window, cx);
+            workbench.panel.bar_insert = None;
+            workbench.panel.delayed_drag_open = None;
             workbench.drop_view_on_location(dragged.id, part, Some((id, before)), cx);
         }))
         .children(line)
@@ -458,27 +471,68 @@ impl Workbench {
         cx.notify();
     }
 
-    /// compositeBar.ts `CompositeBarDndCallbacks.onDrop`: a composite or a view dropped on `part`'s bar past its items
-    /// goes after the last one.
-    pub(super) fn with_bar_end_drop<E: InteractiveElement>(&self, bar: E, part: Part, cx: &mut Context<Self>) -> E {
-        let last = move |workbench: &Self| {
-            let unpinned = workbench.unpinned_containers(part);
-            workbench.bar_items(part).into_iter().map(|(id, _)| id).rfind(|id| !unpinned.iter().any(|other| other == id)).map(|id| (id, false))
-        };
-        bar.on_drop(cx.listener(move |workbench, dragged: &DraggedComposite, window, cx| {
+    /// compositeBar.ts `onDrop`: the item (`visibleItems`, pinned or not) at the bar's end nearest `pos`, and whether before it.
+    fn bar_end(&self, bar: &'static str, part: Part, pos: Point<Pixels>) -> Option<(&'static str, bool)> {
+        let front = self.drawn_action_bar_extent(bar).is_some_and(|items| if bar == "activity" { pos.y < items.top() } else { pos.x < items.left() });
+        let mut items = self.bar_items(part).into_iter().map(|(id, _)| id);
+        if front { items.next() } else { items.last() }.map(|id| (id, front))
+    }
+
+    /// compositeBar.ts `CompositeBarDndCallbacks.onDragOver`: the end line of a drag in the bar outside its items.
+    fn bar_end_insert(&self, bar: &'static str, part: Part, bounds: Bounds<Pixels>, pos: Point<Pixels>) -> Option<(&'static str, bool)> {
+        let items = self.drawn_action_bar_extent(bar).filter(|_| bounds.contains(&pos))?;
+        let over_items = if bar == "activity" { pos.y >= items.top() && pos.y <= items.bottom() } else { pos.x >= items.left() && pos.x <= items.right() };
+        if over_items { None } else { self.bar_end(bar, part, pos) }
+    }
+
+    /// Sets or clears `bar`'s end line, on its first or last drawn item (`:first-of-type`, `:last-of-type`).
+    fn track_bar_end(&mut self, bar: &'static str, target: Option<(&'static str, bool)>, cx: &mut Context<Self>) {
+        let insert = target.and_then(|(_, before)| self.drawn_action_bar_end(bar, before).map(|key| (bar, key, before)));
+        let shown = &self.panel.bar_end_insert;
+        if *shown != insert && (insert.is_some() || shown.as_ref().is_some_and(|(shown_bar, ..)| *shown_bar == bar)) {
+            self.panel.bar_end_insert = insert;
+            cx.notify();
+        }
+    }
+
+    /// compositeBar.ts `CompositeBarDndCallbacks`: a composite or a view dropped on `part`'s bar outside its items goes
+    /// to the nearest end, where the insert line shows.
+    pub(super) fn with_bar_end_drop<E: InteractiveElement>(&self, bar_key: &'static str, bar: E, part: Part, cx: &mut Context<Self>) -> E {
+        bar.on_drag_move(cx.listener(move |workbench, event: &DragMoveEvent<DraggedComposite>, _, cx| {
+            let dragged = event.drag(cx).id;
+            let target = workbench
+                .bar_end_insert(bar_key, part, event.bounds, event.event.position)
+                .filter(|(target, _)| workbench.container_location(dragged) != part || dragged != composite_container(target));
+            workbench.track_bar_end(bar_key, target, cx);
+        }))
+        .on_drag_move(cx.listener(move |workbench, event: &DragMoveEvent<super::view_panes::DraggedPane>, _, cx| {
+            let target = workbench.bar_end_insert(bar_key, part, event.bounds, event.event.position).filter(|_| workbench.can_move_view(event.drag(cx).id));
+            workbench.track_bar_end(bar_key, target, cx);
+        }))
+        .on_drop(cx.listener(move |workbench, dragged: &DraggedComposite, window, cx| {
             cx.stop_propagation();
             workbench.panel.drop_target = None;
-            workbench.drop_composite(dragged.id, part, last(workbench), window, cx);
+            workbench.panel.bar_end_insert = None;
+            let target = workbench.bar_end(bar_key, part, window.mouse_position());
+            workbench.drop_composite(dragged.id, part, target, window, cx);
         }))
-        .on_drop(cx.listener(move |workbench, dragged: &super::view_panes::DraggedPane, _, cx| {
+        .on_drop(cx.listener(move |workbench, dragged: &super::view_panes::DraggedPane, window, cx| {
             cx.stop_propagation();
-            workbench.drop_view_on_location(dragged.id, part, last(workbench), cx);
+            workbench.panel.bar_end_insert = None;
+            let target = workbench.bar_end(bar_key, part, window.mouse_position());
+            workbench.drop_view_on_location(dragged.id, part, target, cx);
         }))
     }
 
-    /// Whether the pointer is in the first half of `bar`'s item `id`; the activity bar is the one vertical bar.
+    /// `insertDropBefore`: the side of `bar`'s item `id` a drop takes.
     fn drops_before(&self, bar: &'static str, id: &'static str, window: &Window, cx: &App) -> bool {
-        before_in(bar, self.drawn_action_bar_item_bounds(bar, id, cx), window.mouse_position())
+        self.side_before(bar, id, self.drawn_action_bar_item_bounds(bar, id, cx), window.mouse_position())
+    }
+
+    /// `before_in` from the side the item's line already shows.
+    fn side_before(&self, bar: &'static str, id: &'static str, bounds: Bounds<Pixels>, pointer: Point<Pixels>) -> bool {
+        let last = self.panel.bar_insert.filter(|(insert_bar, insert_id, _)| *insert_bar == bar && *insert_id == id).map(|(.., before)| before);
+        before_in(bar, bounds, pointer, last)
     }
 
     /// Sets the insert line of `bar`'s item `id` (`before` it, or after), or clears it when the drag left that item.
@@ -496,7 +550,7 @@ impl Workbench {
 
     /// paneCompositePart.css: a 2x24px `--insert-border-color` line at the item's side; activityaction.css: a 2px one
     /// across the vertical activity bar's item at its top or bottom.
-    fn bar_insert_line(&self, bar: &'static str, part: Part, before: bool) -> Div {
+    pub(super) fn bar_insert_line(&self, bar: &'static str, part: Part, before: bool) -> Div {
         let color = match part {
             _ if bar == "activity" => "activityBar.dropBorder",
             Part::Panel => "panel.dropBorder",
