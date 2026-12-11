@@ -651,7 +651,7 @@ impl Session {
             Message::Request { req, rpc_id, method, args, .. } if proxy_name(rpc_id) == "MainThreadBulkEdits" && self.files.is_some() => {
                 self.host.send(rpc::encode(&Message::Acknowledged { req }));
                 *self.log.host_calls.entry(format!("MainThreadBulkEdits.{method}")).or_default() += 1;
-                let reply = crate::main_thread_bulk_edits::serve(self, req, &args);
+                let reply = crate::main_thread_bulk_edits::serve(self, req, &method, &args);
                 self.host.send(rpc::encode(&reply));
             }
             Message::Request { req, rpc_id, method, args, .. }

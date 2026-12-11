@@ -327,8 +327,11 @@ fn route(proxy: &str, method: &str) -> Option<(Path, Handler)> {
         ("workbench", "defaultSettingsContent") => (Forwarded, |workbench, request, _, _| Outcome::Ready(Ok(workbench.default_settings_content(&arg(&request, 0))))),
         ("workbench", "previewWorkspaceEdit") => (Forwarded, |workbench, request, window, cx| workbench.preview_workspace_edit(&arg(&request, 0), window, cx)),
         ("workbench", "applyTextEdits") => (Forwarded, |workbench, request, _, cx| {
-            Outcome::Ready(workbench.apply_workspace_text_edits(&arg(&request, 0), &arg(&request, 1), arg(&request, 2).as_u64().unwrap_or_else(files::operations::new_undo_group), None, cx))
+            let group = arg(&request, 2).as_u64().unwrap_or_else(files::operations::new_undo_group);
+            let stops = exthost::main_thread_bulk_edits::UndoStops { before: arg(&request, 3).as_bool().unwrap_or(true), after: arg(&request, 4).as_bool().unwrap_or(true) };
+            Outcome::Ready(workbench.apply_text_edits_with_undo_stops(&arg(&request, 0), &arg(&request, 1), group, None, stops, cx).map(Value::from))
         }),
+        ("workbench", "applyTextEditSequence") => (Forwarded, |workbench, request, _, cx| Outcome::Ready(workbench.apply_workspace_text_edit_sequence(&arg(&request, 0), &arg(&request, 1), cx))),
         ("workbench", "applyCellEdits") => (Forwarded, |workbench, request, _, cx| {
             Outcome::Ready(workbench.apply_workspace_cell_edits(arg(&request, 0).as_array().map_or(&[], Vec::as_slice), arg(&request, 1).as_u64().unwrap_or_else(files::operations::new_undo_group), cx))
         }),

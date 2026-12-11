@@ -544,7 +544,7 @@ impl WorkingCopyFiles for Providers<'_> {
             }
         }
         eprintln!("[onWill-handler] applying additional workspace edit from extensions {}", data["extensionNames"]);
-        if let Err(error) = crate::main_thread_bulk_edits::apply(self, &edit, undo.undo_redo_group_id) {
+        if let Err(error) = crate::main_thread_bulk_edits::apply(self, &edit, undo.undo_redo_group_id, crate::main_thread_bulk_edits::UndoStops::BOTH) {
             eprintln!("[file participants] {error}");
         }
     }
