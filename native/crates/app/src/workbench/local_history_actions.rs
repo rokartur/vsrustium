@@ -131,7 +131,7 @@ impl Workbench {
             Ok((scheme, path)) if on_disk(scheme) => Some((scheme.to_string(), path)),
             Ok((LOCAL_HISTORY_SCHEME, path)) => entry_parts(&path).map(|(_, file)| file),
             // A provider's resource maps to the `file` resource of its path, the likely workspace file.
-            Ok((scheme, _)) if self.file_system_providers.contains(scheme) => uri["path"].as_str().map(|path| ("file".to_string(), PathBuf::from(path))),
+            Ok((scheme, _)) if self.file_system_providers.contains_key(scheme) => uri["path"].as_str().map(|path| ("file".to_string(), PathBuf::from(path))),
             _ => None,
         };
         let items: Vec<Value> = file.map(|file| self.local_history_entries(&file).iter().map(|entry| self.local_history_timeline_item(&file, entry)).collect()).unwrap_or_default();

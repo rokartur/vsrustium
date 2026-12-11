@@ -491,8 +491,9 @@ pub struct Workbench {
     /// localHistoryCommands.ts `itemSelectedForCompare`: the timeline item of Select for Compare.
     local_history_selected_for_compare: Option<Value>,
     pub(crate) urls: url_handler::Urls,
-    /// fileService.ts `hasProvider`: the schemes extensions registered file system providers for.
-    pub(crate) file_system_providers: HashSet<String>,
+    /// fileService.ts `hasProvider`: the schemes extensions registered file system providers for, each with whether
+    /// it has the `Readonly` capability.
+    pub(crate) file_system_providers: HashMap<String, bool>,
     pub editor_focus: FocusHandle,
     /// multiDiffEditorFileList.ts: the multi diff editor's changed files list.
     multi_diff_file_list_focus: FocusHandle,
@@ -909,7 +910,7 @@ impl Workbench {
             local_history_labels: HashMap::new(),
             local_history_selected_for_compare: None,
             urls: url_handler::Urls::default(),
-            file_system_providers: HashSet::new(),
+            file_system_providers: HashMap::new(),
             editor_focus: cx.focus_handle().tab_stop(true),
             multi_diff_file_list_focus: cx.focus_handle(),
             editor_tab_focus: cx.focus_handle().tab_stop(true),

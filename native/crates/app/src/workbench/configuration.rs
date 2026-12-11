@@ -223,6 +223,10 @@ impl Workbench {
             self.host.send_color_theme(self.theme.kind);
             self.host.send_syntax_highlighting_theme_changed();
         }
+        // filesConfigurationService.ts `onDidChangeReadonly` on the `files.readonly*` settings.
+        if ["files.readonlyInclude", "files.readonlyExclude", "files.readonlyFromPermissions"].iter().any(|key| affects(change, key)) {
+            self.send_readonly_states();
+        }
         // webviewElement.ts restyles on `onDidChangeReducedMotion`.
         if affects(change, "workbench.editor.enablePreview") {
             self.editors.set_previews_disabled(self.setting("workbench.editor.enablePreview") == false);

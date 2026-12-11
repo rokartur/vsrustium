@@ -339,10 +339,11 @@ fn route(proxy: &str, method: &str) -> Option<(Path, Handler)> {
         ("workbench", "fileSystemProviderChanged") => (Forwarded, |workbench, request, _, cx| {
             let scheme = arg(&request, 0).as_str().unwrap_or_default().to_owned();
             if arg(&request, 1) == true {
-                workbench.file_system_providers.insert(scheme.clone());
+                workbench.file_system_providers.insert(scheme.clone(), arg(&request, 2) == true);
             } else {
                 workbench.file_system_providers.remove(&scheme);
             }
+            workbench.send_readonly_states();
             workbench.provider_files_changed(&scheme, None, cx);
             Outcome::done()
         }),

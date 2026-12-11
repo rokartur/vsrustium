@@ -1288,7 +1288,7 @@ fn a_vfs_root_has_the_resource_keys_of_its_uri(cx: &mut TestAppContext) {
     };
     let parent = Uri::file(&dir.to_string_lossy()).path;
     assert_eq!(keys(cx), [json!(uri.to_string(false)), json!("vscode-vfs"), json!("vfs"), json!(parent), json!(uri.path), json!(""), json!(false), json!(false), json!(false)]);
-    workbench.update(cx, |workbench, _| workbench.file_system_providers.insert("vscode-vfs".into()));
+    workbench.update(cx, |workbench, _| workbench.file_system_providers.insert("vscode-vfs".into(), false));
     assert_eq!(keys(cx)[6], json!(true), "with its provider registered");
     let revealed = workbench.update_in(cx, |workbench, window, _| workbench.paths_to_reveal(workbench.selected_resources(&[], true, window)));
     assert_eq!(revealed, Vec::<PathBuf>::new(), "Reveal in Finder of the selected vfs root reveals no local path");

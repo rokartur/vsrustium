@@ -333,7 +333,7 @@ impl Workbench {
 
     /// `fileService.hasProvider` for `scheme`: the disk's schemes and the extensions' registered providers.
     pub(super) fn has_file_system_provider(&self, scheme: &str) -> bool {
-        crate::editor::on_disk(scheme) || self.file_system_providers.contains(scheme)
+        crate::editor::on_disk(scheme) || self.file_system_providers.contains_key(scheme)
     }
 
     /// The Explorer's context keys (explorerView.ts `setContextKeys`, `onFocusChanged`, `itemsCopied`).
