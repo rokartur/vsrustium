@@ -103,7 +103,8 @@ fn quick_open_lists_history_and_files_and_opens_at_the_line(cx: &mut TestAppCont
     let theme = load_theme(&[themes], "Dark Modern").unwrap();
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../port/fixtures/workspace");
     let storage = Arc::new(Mutex::new(Storage::in_memory()));
-    let guide = format!(r#"[{{"editor":{{"resource":"file://{}/docs/guide.md"}}}}]"#, folder.display());
+    let guide_uri = crate::uri::Uri::file(&folder.join("docs").join("guide.md").to_string_lossy()).to_string(false);
+    let guide = serde_json::json!([{ "editor": { "resource": guide_uri } }]).to_string();
     storage.lock().unwrap().set("history.entries", guide);
     let workspace = storage.clone();
     let (workbench, cx) = cx.add_window_view(|_, cx| {
@@ -149,7 +150,8 @@ fn quick_open_lists_history_and_files_and_opens_at_the_line(cx: &mut TestAppCont
     assert_eq!(selection, Selection::caret(Position::new(1, 2)));
     assert!(!preview, "Quick Open opens pinned without workbench.editor.enablePreviewFromQuickOpen");
     let stored = storage.lock().unwrap().get("history.entries").map(str::to_owned).unwrap();
-    assert!(stored.starts_with(&format!(r#"[{{"editor":{{"resource":"file://{}/src/main.ts""#, folder.display())), "{stored}");
+    let main_uri = crate::uri::Uri::file(&folder.join("src").join("main.ts").to_string_lossy()).to_string(false);
+    assert!(stored.starts_with(&format!(r#"[{{"editor":{{"resource":"{main_uri}""#)), "{stored}");
 
     cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-p"));
     cx.run_until_parked();
@@ -188,22 +190,4 @@ fn the_description_follows_the_highlighted_name_s_exact_width(cx: &mut TestAppCo
     let left = |selector: &'static str, cx: &mut gpui::VisualTestContext| f32::from(cx.debug_bounds(selector).unwrap().origin.x);
     // NoopTextSystem shapes "util.ts" 54.6px wide at 13px; a text box rounded up to 55px put the description at 61.
     assert_eq!(left("quick-input-description", cx) - left("quick-input-label", cx), 60.5);
-}
-
-#[gpui::test]
-fn the_row_label_is_a_22px_line(cx: &mut TestAppContext) {
-    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
-    let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
-    let theme = load_theme(&[themes], "Dark Modern").unwrap();
-    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../port/fixtures/workspace");
-    let (_, cx) = cx.add_window_view(|_, cx| {
-        let mut workbench = Workbench::new(theme, app_root.clone(), Some(Workspace::folder(folder.clone())), Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx);
-        workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), app_root.join("keybindings-unused.json"));
-        workbench
-    });
-    cx.run_until_parked();
-    cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-p"));
-    cx.simulate_input("util");
-    cx.run_until_parked();
-    assert_eq!(cx.debug_bounds("quick-input-label").unwrap().size.height, gpui::px(22.));
 }

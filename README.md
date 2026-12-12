@@ -2,14 +2,14 @@
   <img src="port/assets/icon.png" alt="" width="128" height="128">
 </p>
 
-<h1 align="center">VSRustium</h1>
+<h1 align="center">RSCode</h1>
 
 <p align="center">
   Visual Studio Code, rebuilt in Rust
 </p>
 
 <p align="center">
-  <a href="https://github.com/rokartur/vsrustium/releases/latest"><b>Download</b></a>
+  <a href="https://github.com/rokartur/rscode/releases/latest"><b>Download</b></a>
   &nbsp;·&nbsp;
   <a href="#benchmark">Benchmark</a>
   &nbsp;·&nbsp;
@@ -20,9 +20,11 @@
   <a href="#build">Build</a>
 </p>
 
-![VSRustium with the VS Code source open, dark theme](port/assets/screenshot.png)
+![RSCode with the VS Code source open, dark theme](port/assets/screenshot.png)
 
-VS Code 1.148.0 rebuilt as a native app in Rust on [GPUI](https://www.gpui.rs). The workbench, editor and services are Rust; extensions run unchanged in VS Code's own extension host, on Bun. Same look, keyboard, mouse, settings and extension API, checked part by part against the upstream source. Not a fork: this repository holds the port only, and VS Code is a plain checkout of its release tag that the build reads and never edits.
+VS Code 1.150.0 rebuilt as a native app in Rust on [GPUI](https://www.gpui.rs). The workbench, editor and services are Rust; extensions run unchanged in VS Code's own extension host, on Bun. Same look, keyboard, mouse, settings and extension API, checked part by part against the upstream source. Not a fork: this repository holds the port only, and VS Code is a plain checkout of its release tag that the build reads and never edits.
+
+Extensions come from Open VSX, and more VS Code galleries can be added as stores.
 
 Builds for macOS and Linux; Windows is in progress.
 
@@ -30,7 +32,7 @@ Builds for macOS and Linux; Windows is in progress.
 
 Opening the VS Code 1.148.0 source (21,627 files) with warm caches, median of 5 runs:
 
-| | VSRustium | VS Code 1.150.0 | Zed 1.32.0 |
+| | RSCode | VS Code 1.150.0 | Zed 1.32.0 |
 |---|---|---|---|
 | Window with the folder | **0.83 s** | 1.10 s | 1.07 s |
 | Ready (CPU settled) | **1.9 s** | 12.6 s | 2.7 s |
@@ -41,20 +43,20 @@ Opening the VS Code 1.148.0 source (21,627 files) with warm caches, median of 5 
 | Idle CPU, 60 to 90 s after launch | **0.0 %** of a core | 0.3 % of a core | 0.4 % of a core |
 | Quit | **0.14 s** | 0.98 s | 0.35 s |
 
-Release builds of all three with default settings, the same built-in extensions in VSRustium and VS Code, AI features off in VS Code and Zed (VSRustium leaves them out), on a Mac Studio (M1 Max, 32 GB, macOS 27), VSRustium from `main`, VS Code and Zed their newest releases on 2026-12-11. All are measured from outside the same way: [`port/tools/bench`](port/tools/bench) runs it, and [port/results/benchmark.md](port/results/benchmark.md) has the method, the raw samples and the command. The machine ran other jobs (1-minute load 9 to 24), so the times are slower than on a quiet machine, for all three alike.
+Release builds of all three with default settings, the same built-in extensions in RSCode and VS Code, AI features off in VS Code and Zed (RSCode leaves them out), on a Mac Studio (M1 Max, 32 GB, macOS 27), RSCode from `main`, VS Code and Zed their newest releases on 2026-12-11. All are measured from outside the same way: [`port/tools/bench`](port/tools/bench) runs it, and [port/results/benchmark.md](port/results/benchmark.md) has the method, the raw samples and the command. The machine ran other jobs (1-minute load 9 to 24), so the times are slower than on a quiet machine, for all three alike.
 
 ## Coverage
 
 <!-- coverage:start -->
-**522 of 557 items done (93%).** 439 of the 439 parts of VS Code 1.150.0 the port covers match upstream 1:1. 35 work items are still open: 35 for Windows. 155 more parts are left out on purpose. A part is one upstream folder: a feature, a service or a built-in extension; a work item is one row of a milestone's work (Linux, Windows, the uplift). Both are counted from the port's ledger, [port/ledger.md](port/ledger.md) and [port/ledger/](port/ledger).
+**566 of 626 items done (90%).** 438 of the 441 parts of VS Code 1.150.0 the port covers match upstream 1:1. The other 3 work, with open gaps listed below. 57 work items are still open: 57 for the VS Code 1.150.0 uplift. 157 more parts are left out on purpose. A part is one upstream folder: a feature, a service or a built-in extension; a work item is one row of a milestone's work (Linux, Windows, the uplift). Both are counted from the port's ledger, [port/ledger.md](port/ledger.md) and [port/ledger/](port/ledger).
 
 ```mermaid
 %%{init: {"theme": "base", "themeVariables": {"pie1": "#2da44e", "pie2": "#d4a72c", "pie3": "#cf222e", "pie4": "#8c959f", "pieStrokeColor": "#ffffff", "pieOuterStrokeColor": "#ffffff", "pieSectionTextColor": "#ffffff", "pieLegendTextColor": "#8c959f", "pieTitleTextColor": "#8c959f"}}}%%
 pie showData
-    "Matches VS Code 1:1" : 439
-    "Works, with open gaps" : 0
-    "Work items still open" : 35
-    "Left out on purpose" : 155
+    "Matches VS Code 1:1" : 438
+    "Works, with open gaps" : 3
+    "Work items still open" : 57
+    "Left out on purpose" : 157
 ```
 
 <details><summary>By area</summary>
@@ -62,9 +64,9 @@ pie showData
 | What | Matches 1:1 | With gaps | Left out | Done |
 |---|---:|---:|---:|---|
 | Platform services: files, configuration, keybindings, windows, updates | 69 | 0 | 43 | `████████████████████` 100% |
-| Workbench features: debug, Git, terminal, search, settings, extensions view | 72 | 0 | 33 | `████████████████████` 100% |
-| Workbench services: editors, views, layout, themes, storage | 66 | 0 | 30 | `████████████████████` 100% |
-| Built-in extensions: languages, themes, Git, Markdown, npm | 89 | 0 | 6 | `████████████████████` 100% |
+| Workbench features: debug, Git, terminal, search, settings, extensions view | 71 | 2 | 34 | `███████████████████░` 97% |
+| Workbench services: editors, views, layout, themes, storage | 66 | 0 | 31 | `████████████████████` 100% |
+| Built-in extensions: languages, themes, Git, Markdown, npm | 89 | 1 | 6 | `███████████████████░` 98% |
 | Extension API: the calls extensions make into the editor | 59 | 0 | 31 | `████████████████████` 100% |
 | Editor features: find, folding, suggest, hover, multi-cursor | 57 | 0 | 3 | `████████████████████` 100% |
 | Window parts: title bar, activity bar, side bar, panel, status bar | 12 | 0 | 2 | `████████████████████` 100% |
@@ -73,14 +75,17 @@ pie showData
 | Whole-app checks: look, memory, no telemetry, Open VSX gallery | 5 | 0 | 0 | `████████████████████` 100% |
 | Text editor core: model, view, cursor | 2 | 0 | 2 | `████████████████████` 100% |
 | Port-only features: settings import from VS Code | 1 | 0 | 0 | `████████████████████` 100% |
-| **All** | **439** | **0** | **155** | `████████████████████` 100% |
+| **All** | **438** | **3** | **157** | `███████████████████░` 99% |
 
-"Matches 1:1" means upstream's tests or a named check against VS Code pass. No part works with open gaps.
+"Matches 1:1" means upstream's tests or a named check against VS Code pass. Parts that work with open gaps, by gap count:
+
+`workbench/contrib/webview` 2, `extension/pdf-preview` 1, `workbench/contrib/namedLayouts` 1.
 
 | Milestone work | Done | Open | Progress |
 |---|---:|---:|---|
-| M24 Windows | 1 | 35 | `░░░░░░░░░░░░░░░░░░░░` 2% |
-| M23 Linux | 28 | 0 | `████████████████████` 100% |
+| M29 uplift | 9 | 57 | `██░░░░░░░░░░░░░░░░░░` 13% |
+| M23 Linux | 29 | 0 | `████████████████████` 100% |
+| M24 Windows | 36 | 0 | `████████████████████` 100% |
 | M21 uplift | 54 | 0 | `████████████████████` 100% |
 
 </details>
@@ -127,23 +132,23 @@ Counted from the agent session logs, each call once; cost at OpenRouter list pri
 
 ## Download
 
-[Releases](https://github.com/rokartur/vsrustium/releases):
+[Releases](https://github.com/rokartur/rscode/releases):
 
 - macOS: `darwin-arm64` for Apple silicon, `darwin-x64` for Intel. Signed, notarized, updates itself.
 - Linux: `linux-x64` and `linux-arm64` archives (`.tar.gz`) and AppImages (`.AppImage`), glibc 2.39 or newer: Ubuntu 24.04, Debian 13, with WebKitGTK 4.1, GTK 3 and OpenSSL 3 installed (Ubuntu, Debian: `sudo apt install libwebkit2gtk-4.1-0 libgtk-3-0t64 libssl3t64`; Fedora: `sudo dnf install webkit2gtk4.1 gtk3 'libssl.so.3()(64bit)'`). A preview: webviews in X11 sessions only (WebKitGTK 4.1), no self-update, the rest in the "M23 Linux" rows of [port/ledger.md](port/ledger.md).
-- Nix: [flake.nix](flake.nix) packages the Linux archives and moves to each release once that release builds ([update-flake.yml](.github/workflows/update-flake.yml)). Run it with `nix run github:rokartur/vsrustium`, or install `packages.<system>.default` from a NixOS or Home Manager configuration.
+- Nix: [flake.nix](flake.nix) packages the Linux archives and moves to each release once that release builds ([update-flake.yml](.github/workflows/update-flake.yml)). Run it with `nix run github:rokartur/rscode`, or install `packages.<system>.default` from a NixOS or Home Manager configuration.
 
 ## Build
 
 Rust (stable) with [cargo-gc](https://cargo-gc.leostera.dev) 0.2.0, [Bun](https://bun.sh) 1.4.5, Node.js 24 and [Zig](https://ziglang.org) 0.17 (it builds the terminal's libghostty-vt):
 
 ```sh
-git clone --branch 1.148.0 --depth 1 https://github.com/microsoft/vscode upstream
+git clone --branch 1.150.0 --depth 1 https://github.com/microsoft/vscode upstream
 (cd upstream && npx -y pnpm@12.16.0 install && npx -y pnpm@12.16.0 run compile)
 cargo install cargo-gc --version 0.2.0 --locked
 bun port/tools/build-exthost
 (cd native && cargo gc build --release -p app)
-native/target/release/vsrustium
+native/target/release/rscode
 ```
 
 [CI](.github/workflows/ci.yml) runs the ledger, README coverage and license checks, and `cargo test --workspace` on macOS arm64 and Linux x64 and arm64, on every push to main and pull request. Windows runs by hand in [windows.yml](.github/workflows/windows.yml) while it is paused.

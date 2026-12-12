@@ -166,14 +166,26 @@ impl Webview {
         self.send("focus", Value::Null);
     }
 
-    /// `webviewElement.ts` `cut`, `copy`, `paste`. WebView2's Chromium runs the host page's `execCommand` as Electron's
-    /// does; WebKit's needs clipboard access that every page in the webview would get, so it runs its own command.
-    pub fn clipboard_command(&mut self, command: &str) {
+    /// `webviewElement.ts` `cut`, `copy`, `paste`, `selectAll`, `undo`, `redo`. WebView2's Chromium runs the host page's
+    /// `execCommand` as Electron's does; WebKit's needs clipboard access that every page in the webview would get, so it
+    /// runs its own command.
+    pub fn edit_command(&mut self, command: &str) {
         self.native.take_keyboard();
         #[cfg(target_os = "windows")]
         self.send("execCommand", json!(command));
         #[cfg(not(target_os = "windows"))]
-        self.native.clipboard_command(command);
+        self.native.edit_command(command);
+    }
+
+    /// Keeps a focused `contenteditable`'s selection while a GPUI menu has the keyboard: WebKit clears it then and puts
+    /// the caret at the start when the view gets the keyboard back (docs/webviews.md, Traps).
+    pub fn save_selection(&self) {
+        self.native.evaluate(SAVE_SELECTION_SCRIPT);
+    }
+
+    /// Selects again what `save_selection` kept, once.
+    pub fn restore_selection(&self) {
+        self.native.evaluate(RESTORE_SELECTION_SCRIPT);
     }
 
     /// Gives the view the keyboard, as a click into it does.
@@ -269,6 +281,18 @@ impl Resources {
         let read = ResourceRead { resource, respond };
         let _ = self.events.unbounded_send(WebviewEvent { id: self.id.clone(), channel: "load-resource".into(), data: Value::Null, read: Some(read) });
         true
+    }
+}
+
+/// The standard reason phrase of a status `Resources::serve` answers with; 405 is the Linux proxy's other answer.
+#[cfg(not(target_os = "macos"))]
+fn reason(status: u16) -> &'static str {
+    match status {
+        200 => "OK",
+        206 => "Partial Content",
+        401 => "Unauthorized",
+        404 => "Not Found",
+        _ => "Method Not Allowed",
     }
 }
 
@@ -670,6 +694,25 @@ const BRIDGE_SCRIPT: &str = r#"(() => {
   };
 })();"#;
 
+/// `Webview::save_selection` in the host page: the content frame (index.html's `active-frame`, same origin) keeps a
+/// copy of its selection while a `contenteditable` has the focus.
+const SAVE_SELECTION_SCRIPT: &str = r#"(() => {
+  const doc = document.getElementById('active-frame')?.contentDocument;
+  const selection = doc?.getSelection();
+  globalThis.__vscodeSelection = doc?.activeElement?.isContentEditable && selection?.rangeCount ? selection.getRangeAt(0).cloneRange() : undefined;
+})()"#;
+
+/// `Webview::restore_selection` in the host page.
+const RESTORE_SELECTION_SCRIPT: &str = r#"(() => {
+  const range = globalThis.__vscodeSelection;
+  globalThis.__vscodeSelection = undefined;
+  const selection = range?.startContainer.ownerDocument?.getSelection();
+  if (selection) {
+    selection.removeAllRanges();
+    selection.addRange(range);
+  }
+})()"#;
+
 /// webviewFindWidget.ts (a SimpleFindWidget without toggles or result count) in the host page, over its content
 /// frame: GPUI cannot draw over the native view, so the widget is upstream's markup and simpleFindWidget.css, the
 /// input box styles of defaultInputBoxStyles. Electron's `findInFrame` becomes the content window's `find`, which
@@ -857,7 +900,7 @@ mod tests {
 
     #[test]
     fn serves_only_files_inside_pre_dir_and_the_roots() {
-        let dir = std::env::temp_dir().join(format!("vsrustium-webview-serve-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("rscode-webview-serve-{}", std::process::id()));
         let (pre_dir, root, outside) = (dir.join("pre"), dir.join("root"), dir.join("outside"));
         for folder in [&pre_dir, &root, &outside] {
             std::fs::create_dir_all(folder).unwrap();

@@ -18,14 +18,14 @@ function portUserData() {
 
 const out = process.argv[2] ?? mkdtempSync(join(tmpdir(), 'a11y-check-'));
 mkdirSync(out, { recursive: true });
-const ref = process.env.REF ?? join(process.env.HOME!, 'Developer/vscode-ref-1.148.0');
+const ref = process.env.REF ?? join(process.env.HOME!, 'Developer/vscode-ref-1.150.0');
 await takeGuiLock();
 const folder = join(mkdtempSync(join(tmpdir(), 'a11y-')), 'workspace');
 cpSync('port/fixtures/workspace', folder, { recursive: true });
 const file = join(folder, 'notes.txt');
 const child = process.env.REF_APP
 	? Bun.spawn([join(ref, '.build/electron/Code - OSS.app/Contents/MacOS/Code - OSS'), ref, folder, file, ...referenceArgs, '--user-data-dir', referenceUserData('Default Dark Modern')], { env: { ...process.env, VSCODE_DEV: '1', NODE_ENV: 'development' }, stdout: 'ignore', stderr: 'ignore' })
-	: Bun.spawn(['native/target/release/vsrustium', folder, file, '--user-data-dir', portUserData()], { env: { ...process.env, VSCODE_GPUI_EXTENSIONS: join(ref, 'extensions') }, stdout: 'ignore', stderr: 'ignore' });
+	: Bun.spawn(['native/target/release/rscode', folder, file, '--user-data-dir', portUserData()], { env: { ...process.env, VSCODE_GPUI_EXTENSIONS: join(ref, 'extensions') }, stdout: 'ignore', stderr: 'ignore' });
 try {
 	await Bun.sleep(process.env.REF_APP ? 12000 : 6000);
 	const { windows } = await cua('list_windows', { pid: child.pid });

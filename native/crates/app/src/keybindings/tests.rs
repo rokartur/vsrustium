@@ -487,6 +487,19 @@ fn windows_and_linux_aria_electron_and_user_settings_labels() {
     assert_eq!(all[0].user_settings_label_in(Os::Linux), "ctrl+shift+alt+meta+a");
 }
 
+/// The virtual keys RegisterHotKey gets for system-wide keybindings: Chromium's `KeyboardCode` values.
+#[cfg(windows)]
+#[test]
+fn system_wide_keys_register_their_windows_virtual_key() {
+    let virtual_key = |key: &str| super::windows_virtual_key(parse_keybinding(key)[0].key);
+    assert_eq!(virtual_key("a"), Some(0x41));
+    assert_eq!(virtual_key("7"), Some(0x37));
+    assert_eq!(virtual_key("f12"), Some(0x7B));
+    assert_eq!(virtual_key("up"), Some(0x26));
+    assert_eq!(virtual_key(";"), Some(0xBA));
+    assert_eq!(virtual_key("numpad1"), None);
+}
+
 /// The Windows default table (default-win.json, the reference's doc.keybindings.win.json): Ctrl where macOS has Cmd,
 /// and Windows' own rules such as Ctrl+Y for redo.
 #[test]
@@ -527,7 +540,7 @@ fn linux_default_table_binds_ctrl_keys() {
     assert_eq!(resolver.resolve(&context(&[]), &[], chord("ctrl+k")), Resolution::MoreChordsNeeded);
 }
 
-/// platform.ts `OS`: the build's own table and labels (vsrustium#122: Linux had macOS's, with Cmd on Super).
+/// platform.ts `OS`: the build's own table and labels (rscode#122: Linux had macOS's, with Cmd on Super).
 #[test]
 fn the_build_uses_its_own_os() {
     let expected = if cfg!(target_os = "macos") {
@@ -558,4 +571,20 @@ fn contributed_keybindings_use_the_platform_key() {
     assert_eq!(key(Os::Windows), (Some("alt+1".into()), Some("ctrl+2".into())));
     assert_eq!(key(Os::Macintosh), (Some("meta+1".into()), Some("ctrl+2".into())));
     assert_eq!(key(Os::Linux), (Some("shift+1".into()), Some("ctrl+2".into())));
+}
+
+/// menubarControl.ts `getElectronMenuAccelerator` (1.150.0, #328867) on Portuguese: Zoom In's `cmd+=` is the `+`
+/// its key types; a stable key keeps its name.
+#[cfg(target_os = "macos")]
+#[test]
+fn menu_key_equivalents_follow_the_macos_layout() {
+    let path = std::path::Path::new(env!("VSCODE_SRC")).join("src/vs/workbench/services/keybinding/test/node/mac_pt_pt.json");
+    let raw: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let mapper = crate::keyboard_mapper::KeyboardMapper::new(false, &raw, false);
+    let keystroke = |key: &str| parse_keybinding(key)[0].menu_keystroke_in(&mapper);
+    assert_eq!(keystroke("cmd+[Equal]").as_deref(), Some("cmd-+"));
+    assert_eq!(keystroke("alt+cmd+[Equal]").as_deref(), Some("alt-cmd-+"));
+    assert_eq!(keystroke("shift+cmd+[Equal]"), None);
+    assert_eq!(keystroke("cmd+a").as_deref(), Some("cmd-a"));
+    assert_eq!(keystroke("cmd+a"), parse_keybinding("cmd+a")[0].gpui_keystroke());
 }

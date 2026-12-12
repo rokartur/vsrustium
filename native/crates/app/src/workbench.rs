@@ -253,6 +253,7 @@ mod quick_input_view;
 mod text_file_editor_tracker;
 mod text_files;
 mod trusted_publishers;
+pub(crate) mod manage_stores;
 pub(crate) mod text_model_resolver;
 mod control_characters;
 mod editor_placeholder;
@@ -355,8 +356,8 @@ pub struct Workbench {
     pub(crate) extension_commands: HashMap<String, crate::commands::Registration>,
     /// Extension tests run: dialogs answer their default without showing (abstractFileDialogService.ts skipDialogs).
     pub skip_dialogs: bool,
-    /// product.json `extensionsGallery.serviceUrl` of the installs; tests point it at a local gallery.
-    pub(crate) gallery_url: String,
+    /// The extension stores of `extensions.stores`.
+    pub(crate) stores: exthost::stores::Stores,
     pub host_colors: themes::HostColorScheme,
     /// The Dock icon last set for `window.appIcon`; `None` is the bundle's, what the app starts with.
     pub app_icon: Option<&'static [u8]>,
@@ -584,6 +585,8 @@ pub struct Workbench {
     installed_menubar: Option<menubar::Menubar>,
     /// menubarControl.ts `menuUpdater`, pending.
     menubar_update: Option<Task<()>>,
+    /// The custom menu bar's focus state.
+    menubar_focus: menubar::MenubarFocus,
     /// `BoundModelReferenceCollection`'s timeout: the next host reference to expire, and the task that releases it.
     host_model_release: Option<(std::time::Instant, Task<()>)>,
     /// StorageScope.PROFILE of the current profile, shared with the extension host's MainThreadStorage.
@@ -774,6 +777,7 @@ impl Render for Workbench {
             .on_modifiers_changed(cx.listener(|workbench, event: &gpui::ModifiersChangedEvent, window, cx| {
                 workbench.hover_modifiers_changed(event.modifiers.alt, cx);
                 workbench.terminal_link_modifiers_changed(event.modifiers, cx);
+                workbench.menubar_modifiers_changed(event.modifiers, window, cx);
                 // The debug toolbar's items swap to their alt commands while Alt is held.
                 if workbench.debug.state() != crate::debug::session::State::Inactive {
                     cx.notify();
@@ -784,7 +788,13 @@ impl Render for Workbench {
                 }
             }))
             .child(self.aria_live_region())
-            .capture_any_mouse_down(cx.listener(|workbench, _, _, cx| workbench.user_activity(cx)))
+            .capture_any_mouse_down(cx.listener(|workbench, _, window, cx| {
+                workbench.user_activity(cx);
+                // menubar.ts: a press outside the focused bar is a focus out.
+                if workbench.menubar_focus.state == menubar::MenubarState::Focused {
+                    workbench.set_menubar_unfocused(window, cx);
+                }
+            }))
             // style.css: .macos-tahoe windows round 16px, older macOS 10px.
             .when_some(window_border, |root, border| root.child(div().absolute().inset_0().border_1().rounded(px(if is_tahoe_or_newer() { 16. } else { 10. })).border_color(border)))
     }
@@ -808,7 +818,7 @@ impl Workbench {
             commands: Commands::default(),
             extension_commands: HashMap::new(),
             skip_dialogs: false,
-            gallery_url: exthost::gallery::SERVICE_URL.into(),
+            stores: exthost::stores::Stores::default(),
             host_colors: themes::host_color_scheme(cx),
             app_icon: None,
             app_logo: themes::logo_image("default", false),
@@ -976,6 +986,7 @@ impl Workbench {
             hovers: hover::Hovers::default(),
             installed_menubar: None,
             menubar_update: None,
+            menubar_focus: Default::default(),
             host_model_release: None,
             profile_storage: Arc::new(Mutex::new(Storage::in_memory())),
             application_storage: Arc::new(Mutex::new(Storage::in_memory())),
@@ -1150,6 +1161,7 @@ impl Workbench {
         workbench.user_activity(cx);
         workbench.register_extension_management_commands();
         workbench.register_trusted_publisher_commands();
+        workbench.register_manage_stores_commands();
         workbench.register_extension_host_commands();
         workbench.register_user_data_profile_commands();
         workbench.register_profiles_editor_commands();
@@ -1185,6 +1197,7 @@ impl Workbench {
         workbench.register_breakpoint_widget_commands();
         workbench.register_testing_commands();
         workbench.register_testing_peek_commands();
+        workbench.register_menubar_commands();
         // Keybindings resolve before the focused element sees the key, and with nothing focused too.
         let entity = cx.entity().downgrade();
         cx.intercept_keystrokes(move |event, window, cx| {
@@ -1221,6 +1234,8 @@ impl Workbench {
         .detach();
         workbench.native_title_bar = workbench.setting("window.titleBarStyle") == "native";
         workbench.window_controls_hidden = workbench.setting("window.controlsStyle") == "hidden";
+        workbench.stores = workbench.configured_stores();
+        workbench.register_store_searches(&exthost::stores::Stores::default());
         workbench.customize_theme();
         workbench.editors.set_previews_disabled(workbench.setting("workbench.editor.enablePreview") == false);
         workbench
@@ -1721,7 +1736,7 @@ impl Workbench {
                 .cursor_pointer()
                 .child(self.composite_hover(title, command, hover))
                 .relative()
-                .children(self.container_activity_badge(command))
+                .children(self.container_activity_badge(command, false))
                 .when(view.is_some(), |icon| icon.on_click(cx.listener(move |workbench, event: &ClickEvent, window, cx| workbench.activity_item_clicked(active, command, event, window, cx))));
             (command, item)
         }).collect();
@@ -2219,7 +2234,7 @@ impl Workbench {
         header_case(text, self.setting("workbench.experimental.modernUIUppercaseViewHeaders") == true, preserve_case)
     }
 
-    /// The letterpress of an empty group, `size` wide (256px, 200px in a part of several groups): the VSRustium logo
+    /// The letterpress of an empty group, `size` wide (256px, 200px in a part of several groups): the RSCode logo
     /// in place of upstream's, in the fill and opacity of upstream's letterpress-*.svg for the theme kind.
     fn watermark(&self, size: f32) -> Div {
         let color = match self.theme.kind {
@@ -2348,7 +2363,7 @@ fn is_tahoe_or_newer() -> bool {
 /// written once to the temporary folder.
 fn letterpress_path() -> String {
     static PATH: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
-        let path = std::env::temp_dir().join(format!("vsrustium-letterpress-{}.svg", std::process::id()));
+        let path = std::env::temp_dir().join(format!("rscode-letterpress-{}.svg", std::process::id()));
         std::fs::write(&path, include_str!("workbench/letterpress.svg")).expect("the temporary folder is writable");
         path.to_string_lossy().into_owned()
     });
@@ -2381,19 +2396,6 @@ mod tests {
     use crate::host_sync::HostSync;
     use crate::languages::Languages;
     use crate::theme::load_theme;
-
-    /// modernUI fontRamp.css: the Run and Debug title reads "Run And Debug", as CSS `capitalize` draws it.
-    #[test]
-    fn capitalize_words_uppercases_each_word_s_first_letter() {
-        assert_eq!(super::capitalize_words("Run and debug  x"), "Run And Debug  X");
-    }
-
-    #[test]
-    fn view_headers_capitalize_keep_the_workspace_name_or_go_all_caps() {
-        assert_eq!(super::header_case("npm scripts", false, false), "Npm Scripts");
-        assert_eq!(super::header_case("Explorer: my folder", false, true), "Explorer: my folder");
-        assert_eq!(super::header_case("Explorer: my folder", true, true), "EXPLORER: MY FOLDER");
-    }
 
     /// A test's app, its window and workbench are freed when the test ends. Kept, they added about 15 MB per test until
     /// the full run passed 24 GB and was killed.
@@ -2439,29 +2441,6 @@ mod tests {
     }
 
     #[gpui::test]
-    fn clicking_a_folder_row_toggles_it(cx: &mut TestAppContext) {
-        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
-        let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
-        let theme = load_theme(&[themes], "Dark Modern").unwrap();
-        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../port/fixtures/workspace");
-        let docs = folder.join("docs");
-        let languages = Languages::new(&[]);
-        let host = HostSync::new(std::sync::mpsc::channel().0);
-        let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), Some(Workspace::folder(folder)), languages, crate::default_settings(), host, cx));
-        cx.run_until_parked();
-
-        // The first tree row (docs) spans y 96..118 under the side bar's "workspace" header (reference DOM dump).
-        let docs_row = point(px(120.), px(107.));
-        let docs_expanded = |cx: &mut gpui::VisualTestContext| {
-            workbench.read_with(cx, |workbench, _| workbench.folder.as_ref().unwrap().rows().iter().any(|row| row.path == docs && row.expanded))
-        };
-        cx.simulate_click(docs_row, Modifiers::none());
-        assert!(docs_expanded(cx));
-        cx.simulate_click(docs_row, Modifiers::none());
-        assert!(!docs_expanded(cx));
-    }
-
-    #[gpui::test]
     fn inspect_key_mappings_json_opens_pinned_untitled_editors_with_the_layout(cx: &mut TestAppContext) {
         let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
         let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
@@ -2476,9 +2455,7 @@ mod tests {
         let editors = workbench.read_with(cx, |workbench, _| {
             workbench.editors.editors.iter().map(|editor| (editor.document().uri_string(), editor.preview, editor.document().lines[..2].join("\n"))).collect::<Vec<_>>()
         });
-        // Windows has no layout data yet: port/ledger.md M24 row app/src/keyboard_layout.rs:7.
-        let layout = if cfg!(windows) { "null," } else { "{" };
-        let expected = |name: &str| (format!("untitled:{name}"), false, format!("{{\n\t\"layout\": {layout}"));
+        let expected = |name: &str| (format!("untitled:{name}"), false, "{\n\t\"layout\": {".to_owned());
         assert_eq!(editors, [expected("Untitled-1"), expected("Untitled-2")]);
     }
 

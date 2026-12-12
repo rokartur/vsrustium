@@ -19,7 +19,7 @@ use crate::workbench::Workbench;
 fn a_changed_default_does_not_ask_to_restart(cx: &mut TestAppContext) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("vsrustium-restart-default-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("rscode-restart-default-{}", std::process::id()));
     let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
     let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx));
     workbench.update(cx, |workbench, _| workbench.settings.lock().unwrap().update_value("window.dialogStyle", Some(&json!("custom")), config::service::Target::User, None, &[]).unwrap());
@@ -66,7 +66,7 @@ fn silent_host_window<'a>(cx: &'a mut TestAppContext, name: &str) -> (gpui::Enti
     cx.executor().allow_parking();
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("vsrustium-restart-{name}-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("rscode-restart-{name}-{}", std::process::id()));
     let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("settings/User"), None)));
     let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx));
     let (opened, host_opened) = std::sync::mpsc::channel();
@@ -155,7 +155,7 @@ fn a_host_that_never_started_leaves_an_extension_development_window_open(cx: &mu
 fn a_host_stop_keeps_the_workbench_s_own_providers(cx: &mut TestAppContext) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("vsrustium-restart-providers-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("rscode-restart-providers-{}", std::process::id()));
     let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
     let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx));
     workbench.update(cx, |workbench, cx| {
@@ -177,7 +177,7 @@ fn a_host_stop_keeps_the_workbench_s_own_providers(cx: &mut TestAppContext) {
 fn a_debug_session_vetoes_the_restart_until_confirmed(cx: &mut TestAppContext) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("vsrustium-restart-veto-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("rscode-restart-veto-{}", std::process::id()));
     let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
     let (sender, receiver) = std::sync::mpsc::channel();
     let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings, HostSync::new(sender), cx));

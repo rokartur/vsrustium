@@ -1,15 +1,15 @@
 {
-	"nameShort": "VSRustium",
-	"nameLong": "VSRustium",
-	"applicationName": "vsrustium",
-	"dataFolderName": ".vsrustium",
-	"darwinBundleIdentifier": "com.rokartur.vsrustium",
-	"linuxDesktopName": "com.rokartur.vsrustium",
-	"linuxIconName": "vsrustium",
-	"urlProtocol": "vsrustium",
-	"updateUrl": "https://github.com/rokartur/vsrustium/releases",
-	"releaseNotesUrl": "https://github.com/rokartur/vsrustium/releases",
-	"release": 4,
+	"nameShort": "RSCode",
+	"nameLong": "RSCode",
+	"applicationName": "rscode",
+	"dataFolderName": ".rscode",
+	"darwinBundleIdentifier": "com.rokartur.rscode",
+	"linuxDesktopName": "com.rokartur.rscode",
+	"linuxIconName": "rscode",
+	"urlProtocol": "rscode",
+	"updateUrl": "https://github.com/rokartur/rscode/releases",
+	"releaseNotesUrl": "https://github.com/rokartur/rscode/releases",
+	"release": 1,
 	"extensionEnabledApiProposals": {
 		"mrleemurray.theme-2026": [
 			"css"
@@ -426,6 +426,14 @@
 			"contribEditorContentMenu"
 		]
 	},
+	"extensionStores": [
+		{
+			"id": "open-vsx",
+			"name": "Open VSX",
+			"type": "vscode",
+			"url": "https://open-vsx.org/vscode/gallery"
+		}
+	],
 	"portBuiltInExtensions": [
 		{
 			"name": "tombi-toml.tombi",

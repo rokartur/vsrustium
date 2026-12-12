@@ -20,7 +20,7 @@ fn focus_view_commands_open_the_explorer_pane_and_focus_it(cx: &mut TestAppConte
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = load_theme(&[themes], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("vsrustium-focus-view-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("rscode-focus-view-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let workspace = config::workspace::Workspace::folder(dir.clone());
@@ -66,7 +66,7 @@ fn the_top_activity_bar_shows_contributed_containers(cx: &mut TestAppContext) {
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../port/fixtures/extensions/activity-bar-containers");
     let containers = scan_extension(&fixtures.join("vscode-containers"), false).unwrap();
     let todo_tree = scan_extension(&fixtures.join("todo-tree"), false).unwrap();
-    let dir = std::env::temp_dir().join(format!("vsrustium-top-activity-bar-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("rscode-top-activity-bar-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let workspace = config::workspace::Workspace::folder(dir.clone());
@@ -116,7 +116,7 @@ fn a_contributed_container_draws_its_views_as_panes(cx: &mut TestAppContext) {
     let theme = load_theme(&[themes], "Dark Modern").unwrap();
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../port/fixtures/extensions/activity-bar-containers");
     let containers = scan_extension(&fixtures.join("vscode-containers"), false).unwrap();
-    let dir = std::env::temp_dir().join(format!("vsrustium-contributed-panes-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("rscode-contributed-panes-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let workspace = config::workspace::Workspace::folder(dir.clone());
@@ -228,7 +228,7 @@ fn testing_draws_contributed_views_as_panes_after_the_test_explorer(cx: &mut Tes
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = load_theme(&[themes], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("vsrustium-testing-panes-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("rscode-testing-panes-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let extension_dir = dir.join("extension");
     std::fs::create_dir_all(&extension_dir).unwrap();
@@ -406,6 +406,52 @@ fn an_extension_panel_container_is_a_panel_tab(cx: &mut TestAppContext) {
 
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command(container, Vec::new(), window, cx)));
     workbench.read_with(cx, |workbench, _| assert!(!workbench.is_part_visible(Part::Panel)));
+}
+
+/// viewsExtensionPoint.ts registers a secondarySidebar container even when its only view is a webview.
+#[gpui::test]
+fn an_extension_secondary_sidebar_command_opens_its_webview(cx: &mut TestAppContext) {
+    use serde_json::json;
+
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+    let description = json!({ "contributes": {
+        "viewsContainers": { "secondarySidebar": [{ "id": "tools", "title": "Tools", "icon": "$(tools)" }] },
+        "views": { "tools": [{ "type": "webview", "id": "tools.preview", "name": "Preview" }] }
+    } });
+    let extension = exthost::scan::ScannedExtension { id: "test.tools".into(), location: "/ext".into(), description: description.into() };
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let (workbench, cx) = cx.add_window_view(|_, cx| {
+        let mut workbench = Workbench::new(theme, app_root, None, Languages::new(&[]), crate::default_settings(), HostSync::new(sender), cx);
+        workbench.set_tree_views(&[extension], cx);
+        workbench
+    });
+    let id = "workbench.view.extension.tools";
+    workbench.update_in(cx, |workbench, window, cx| {
+        assert!(workbench.commands.get(id).is_some());
+        workbench.set_part_hidden(Part::AuxiliaryBar, true, cx);
+        let args = [json!({ "id": "test.tools" }), json!("tools.preview"), json!({})];
+        drop(workbench.handle_webview_views_request("$registerWebviewViewProvider", &args, window, cx));
+    });
+    run(&workbench, cx, id);
+    workbench.read_with(cx, |workbench, _| {
+        assert_eq!(workbench.active_container_in(Part::AuxiliaryBar), Some(id));
+        assert!(workbench.is_view_visible("tools.preview"));
+        assert!(workbench.containers_in(Part::AuxiliaryBar).contains(&id));
+        assert!(!workbench.containers_in(Part::SideBar).contains(&id));
+    });
+    let resolve = receiver.try_iter().find(|message| message.method == "$resolveWebviewView" && message.args[1] == "tools.preview").expect("the webview resolves");
+    workbench.update_in(cx, |workbench, window, cx| {
+        // Stand in for the webview page's did-focus event in the test window.
+        window.blur(cx);
+        workbench.webview_panel_mut(resolve.args[0].as_str().unwrap()).unwrap().focused = true;
+        assert_eq!(workbench.focused_part(window, cx), Some(crate::workbench::part_navigation::FocusPart::AuxiliaryBar));
+    });
+    run(&workbench, cx, id);
+    workbench.update_in(cx, |workbench, window, _| {
+        assert!(workbench.is_part_visible(Part::AuxiliaryBar));
+        assert!(workbench.editor_focus.is_focused(window));
+    });
 }
 
 /// A window with the contributed-panes fixture's containers (`portPanes` in the side bar, `portPanel` in the panel) and

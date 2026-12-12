@@ -176,12 +176,6 @@ pub struct InputLook {
 }
 
 impl Workbench {
-    /// The font size of the input's value as last painted.
-    #[cfg(test)]
-    pub(super) fn input_font_size(&self, id: InputId) -> Option<gpui::Pixels> {
-        self.input_view(id).text.borrow().lines.first().map(|(_, line)| line.font_size)
-    }
-
     pub(super) fn input_view(&self, id: InputId) -> &InputView {
         match id {
             InputId::QuickInput => &self.quick_inputs.input,
@@ -648,6 +642,10 @@ impl Workbench {
     /// A press in the input text puts the caret there; a double press selects the word, a triple one all.
     fn input_mouse_down(&mut self, id: InputId, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.input_focus(id).clone(), cx);
+        // A click in the quick input box moves the DOM focus there from the list.
+        if let (InputId::QuickInput, Some(input)) = (id, self.quick_inputs.current_mut()) {
+            input.list_focused = false;
+        }
         let index = self.input_view(id).text.borrow().index_at(f32::from(event.position.x), f32::from(event.position.y));
         self.input_view_mut(id).selecting = true;
         let extend = event.modifiers.shift;

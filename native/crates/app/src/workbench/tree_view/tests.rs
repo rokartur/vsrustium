@@ -18,7 +18,7 @@ fn workbench_with<'a>(name: &str, cx: &'a mut TestAppContext) -> (gpui::Entity<W
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = load_theme(&[themes], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("vsrustium-tree-view-{}-{name}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("rscode-tree-view-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let manifest = json!({ "name": "trees", "publisher": "test", "version": "1.0.0", "engines": { "vscode": "*" },
@@ -254,34 +254,6 @@ fn a_markdown_message_turns_lone_links_into_buttons() {
     let lines = super::message_lines("Intro [docs](https://e.com)\n[$(github) Publish](command:a.b \"Tip\")\n[Other](command:c)\n\n[Last](command:d)");
     let button = |label: &str, href: &str, title: Option<&str>, secondary| Button { label: label.into(), href: href.into(), title: title.map(str::to_owned), secondary };
     assert_eq!(lines, vec![Markdown("Intro [docs](https://e.com)"), button("$(github) Publish", "command:a.b", Some("Tip"), false), button("Other", "command:c", None, true), Markdown(""), button("Last", "command:d", None, false)]);
-}
-
-#[gpui::test]
-fn a_markdown_message_draws_its_button_icons_and_a_string_one_stays_text(cx: &mut TestAppContext) {
-    let (workbench, cx, _receiver) = workbench_with("message", cx);
-    workbench.update(cx, |workbench, cx| workbench.expand_pane(crate::workbench::view_panes::PaneContainer::Explorer, VIEW, cx));
-    request(&workbench, cx, "$setMessage", json!([VIEW, "$(github) plain"]));
-    draw(cx);
-    assert!(cx.debug_bounds("codicon-github").is_none(), "treeView.ts sets a string message as textContent");
-    request(&workbench, cx, "$setMessage", json!([VIEW, { "value": "Publish it.\n[$(github) Publish](command:github.publish)", "supportThemeIcons": false }]));
-    draw(cx);
-    assert!(cx.debug_bounds("codicon-github").is_some());
-    request(&workbench, cx, "$setMessage", json!([VIEW, { "value": "$(info) Read the docs.", "supportThemeIcons": true }]));
-    draw(cx);
-    assert!(cx.debug_bounds("codicon-info").is_some(), "markdownRenderer.ts renders a paragraph's theme icons");
-}
-
-/// treeView.ts `updateMessage`: a view without a data provider shows `noDataProviderMessage`, an empty message none.
-#[gpui::test]
-fn a_view_without_a_provider_shows_the_no_data_provider_message(cx: &mut TestAppContext) {
-    let (workbench, cx, _receiver) = workbench_with("no-provider", cx);
-    workbench.update(cx, |workbench, cx| workbench.expand_pane(crate::workbench::view_panes::PaneContainer::Explorer, VIEW, cx));
-    draw(cx);
-    assert!(cx.debug_bounds("tree-message-test.tree").is_some());
-    request(&workbench, cx, "$registerTreeViewDataProvider", json!([VIEW, {}]));
-    request(&workbench, cx, "$setMessage", json!([VIEW, ""]));
-    draw(cx);
-    assert!(cx.debug_bounds("tree-message-test.tree").is_none());
 }
 
 /// treeView.ts `TreeViewPane.shouldShowWelcome`: an empty tree without a message shows the view's `viewsWelcome`

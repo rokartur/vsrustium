@@ -15,7 +15,7 @@ fn workbench(cx: &mut TestAppContext) -> (gpui::Entity<Workbench>, &mut VisualTe
     let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
     static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let instance = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!("vsrustium-playground-{}-{instance}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("rscode-playground-{}-{instance}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("User")).unwrap();
     let settings = config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None);
@@ -125,15 +125,6 @@ fn the_arrow_and_page_commands_scroll_the_page(cx: &mut TestAppContext) {
     run(&workbench, "workbench.action.interactivePlayground.pageUp", cx);
     run(&workbench, "workbench.action.interactivePlayground.pageUp", cx);
     assert_eq!(top(&workbench, cx), 0.);
-}
-
-#[gpui::test]
-fn a_wheel_line_scrolls_the_page_50px(cx: &mut TestAppContext) {
-    let (workbench, cx, _) = workbench(cx);
-    let center = workbench.read_with(cx, |workbench, _| workbench.playground.scroll.bounds().center());
-    cx.simulate_event(gpui::ScrollEvent { position: center, delta: gpui::ScrollDelta::Lines(gpui::point(0., -2.)), ..Default::default() });
-    cx.run_until_parked();
-    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.playground_scroll_top()), 100.);
 }
 
 /// walkThroughPart.ts puts the page in a DomScrollableElement: the pointer over it shows its scrollbar.

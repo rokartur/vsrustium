@@ -1,4 +1,4 @@
-# VSRustium
+# RSCode
 
 The words the port gave its own parts and its own way of working. A VS Code word (part, view, contribution, extension host, context key) means what it means upstream and is not repeated here.
 
@@ -97,6 +97,12 @@ _Avoid_: native code, bindings, shim
 **Hot path**:
 Code that runs for each frame, each key or each scroll event.
 _Avoid_: critical path, performance-sensitive code
+
+### Extensions
+
+**Store**:
+A VS Code gallery the Extensions view searches and installs extensions from, listed in `extensions.stores` by a stable id; Open VSX is the product's. An installed extension updates only from its own store.
+_Avoid_: marketplace, registry, source
 
 ### Checking a change
 

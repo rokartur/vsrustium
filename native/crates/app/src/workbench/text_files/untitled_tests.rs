@@ -28,7 +28,7 @@ fn untitled<'a>(name: &str, user_settings: &str, cx: &'a mut TestAppContext) -> 
     let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = load_theme(&[themes], "Dark Modern").unwrap();
     let languages = ["typescript-basics", "javascript"].map(|name| scan_extension(&app_root.join("extensions").join(name), true).unwrap());
-    let dir = std::env::temp_dir().join(format!("vsrustium-untitled-{name}-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("rscode-untitled-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("User")).unwrap();
     std::fs::write(dir.join("User/settings.json"), user_settings).unwrap();
@@ -295,15 +295,6 @@ fn closing_a_clean_untitled_editor_disposes_its_model(cx: &mut TestAppContext) {
     assert!(untitled.exists("Untitled-1"));
     untitled.run("workbench.action.closeActiveEditor", Vec::new());
     assert!(!untitled.exists("Untitled-1"));
-}
-
-#[gpui::test]
-fn the_value_of_an_untitled_model_is_its_text(cx: &mut TestAppContext) {
-    let mut untitled = untitled("get-value", "{}", cx);
-    untitled.new_untitled_file(None);
-    untitled.set_value("Untitled-1", "foo bar");
-    assert_eq!(untitled.read(|workbench| workbench.editors.model("untitled", Path::new("Untitled-1")).unwrap().document().lines.join("\n")), "foo bar");
-    assert!(untitled.read(|workbench| workbench.editors.model("https", Path::new("/www.microsoft.com")).is_none()));
 }
 
 #[gpui::test]

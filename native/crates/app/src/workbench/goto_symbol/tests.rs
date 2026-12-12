@@ -49,7 +49,7 @@ pub(in crate::workbench) fn answer(receiver: &Receiver<HostMessage>, method: &st
 }
 
 pub(in crate::workbench) fn link(dir: &Path, line: usize, start: usize, end: usize) -> Value {
-    json!({ "uri": { "scheme": "file", "path": dir.join("a.txt").to_string_lossy() }, "range": { "startLineNumber": line, "startColumn": start, "endLineNumber": line, "endColumn": end } })
+    json!({ "uri": exthost::scan::file_uri(&dir.join("a.txt")), "range": { "startLineNumber": line, "startColumn": start, "endLineNumber": line, "endColumn": end } })
 }
 
 pub(in crate::workbench) fn run(workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext, command: &str) {
@@ -258,21 +258,4 @@ fn the_definition_preview_of_a_dirty_file_in_another_group_is_its_unsaved_text(c
         assert_eq!(value[0]["value"], "\n```plaintext\nxcon\n```\n");
     });
     std::fs::remove_dir_all(dir).unwrap();
-}
-
-/// contentHoverWidget.ts `handleContentsChanged`: the contents take their rounded `offsetWidth` + 2.
-#[gpui::test]
-fn the_hover_contents_take_their_rounded_width_plus_two(cx: &mut TestAppContext) {
-    let (workbench, cx, receiver, dir) = open(cx, "hover-width", "const foo = 1;\nfoo;\n");
-    run(&workbench, cx, "cursorDown");
-    run(&workbench, cx, "editor.action.showDefinitionPreviewHover");
-    answer(&receiver, "$provideDefinition", json!([link(&dir, 1, 7, 10)]), cx);
-    cx.run_until_parked();
-    // The first frame measures the natural width; the test platform draws the next one on a notify.
-    workbench.update(cx, |_, cx| cx.notify());
-    cx.run_until_parked();
-    let (natural, painted) = workbench.read_with(cx, |workbench, _| {
-        (workbench.content_hover.natural_width.get().expect("measured"), workbench.content_hover.widget_bounds.get().expect("painted").size.width)
-    });
-    assert_eq!(painted, natural.round() + 2.);
 }

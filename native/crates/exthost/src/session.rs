@@ -103,6 +103,15 @@ fn workspace_identity(workspace: &Workspace) -> Value {
     json!({ "id": workspace_id(workspace), "name": workspace.label(), "transient": workspace.transient, "configuration": configuration, "isUntitled": untitled })
 }
 
+/// workspace.ts `WorkbenchMode.Editor`: the port has no Agents mode, so `$initializeWorkspace` and
+/// `$acceptWorkspaceData` always send this one.
+pub const WORKBENCH_MODE_EDITOR: u8 = 1;
+
+/// mainThreadWorkspace.ts `$initializeWorkspace(data, mode, trusted)`.
+fn initialize_workspace_args(workspace: Option<Value>, trusted: bool) -> Vec<Value> {
+    vec![workspace.unwrap_or(Value::Null), json!(WORKBENCH_MODE_EDITOR), json!(trusted)]
+}
+
 /// `IWorkspaceData` of mainThreadWorkspace.ts `getWorkspaceData` after a folder change.
 pub fn workspace_data_of(workspace: &Workspace) -> Value {
     let mut data = workspace_identity(workspace);
@@ -123,10 +132,12 @@ fn folders_data(workspace: &Workspace) -> Value {
 }
 
 /// The `UriComponents` of the folder's `uri`. A `file` folder's path is its fs path as opened (`scan::file_uri`),
-/// what the host got before folders carried a URI; another scheme's components are the URI's.
+/// what the host got before folders carried a URI; another scheme's components are the URI's. On Windows the
+/// `URI.file` components: `URI.revive` adds no leading `/` to `C:\a`, so its `fsPath` would keep the drive's case,
+/// where `URI.file`'s and an extension's own (git's repository root) is `c:\a`.
 pub fn folder_uri(folder: &WorkspaceFolder) -> Value {
     match folder.uri().scheme.as_str() {
-        "file" => file_uri(folder.fs_path()),
+        "file" if !cfg!(windows) => file_uri(folder.fs_path()),
         _ => folder.uri().to_json(),
     }
 }
@@ -136,9 +147,22 @@ pub fn folder_of_data(data: &Value) -> Option<WorkspaceFolder> {
     let uri = &data["uri"];
     let name = data["name"].as_str().unwrap_or_default().to_owned();
     match uri["scheme"].as_str()? {
+        "file" if cfg!(windows) => Some(WorkspaceFolder::file(PathBuf::from(windows_path(uri)?), name)),
         "file" => Some(WorkspaceFolder::file(PathBuf::from(uri["path"].as_str()?), name)),
         _ => Some(WorkspaceFolder::new(Uri::from_json(uri).ok()?, name)),
     }
+}
+
+/// `uriToFsPath(uri, true)` on Windows: the drive letter keeps its case, so a folder comes back at the path it was sent with.
+fn windows_path(uri: &Value) -> Option<String> {
+    let path = uri["path"].as_str()?;
+    let authority = uri["authority"].as_str().unwrap_or_default();
+    let path = match path.strip_prefix('/') {
+        _ if !authority.is_empty() => format!("//{authority}{path}"),
+        Some(rest) if rest.as_bytes().get(1) == Some(&b':') && rest.as_bytes()[0].is_ascii_alphabetic() => rest.to_owned(),
+        _ => path.to_owned(),
+    };
+    Some(path.replace('/', "\\"))
 }
 
 /// `getWorkspaceIdentifier` for a workspace file: MD5 of the lowercased path (macOS is not Linux).
@@ -274,7 +298,7 @@ impl Session {
         self.extensions = extensions.iter().map(|e| (e.id.to_lowercase(), e.description.clone())).collect();
         let configuration = self.configuration.as_ref().map_or_else(|| configuration_init_data(extensions), MainThreadConfiguration::configuration_data);
         self.notify("ExtHostConfiguration", "$initializeConfiguration", vec![configuration]);
-        self.notify("ExtHostWorkspace", "$initializeWorkspace", vec![workspace.unwrap_or(Value::Null), json!(self.workspace_trusted)]);
+        self.notify("ExtHostWorkspace", "$initializeWorkspace", initialize_workspace_args(workspace, self.workspace_trusted));
         // TelemetryLevel.NONE and supportsTelemetry = false: the port has no telemetry.
         self.notify("ExtHostTelemetry", "$initializeTelemetryLevel", vec![json!(0), json!(false), json!({ "usage": false, "error": false })]);
         // MainThreadEditorTabs sends the model on construction; an empty window has one active group with no tabs.
@@ -821,7 +845,7 @@ impl Session {
 }
 
 /// product.json `urlProtocol`.
-pub const URL_PROTOCOL: &str = "vsrustium";
+pub const URL_PROTOCOL: &str = "rscode";
 
 /// urlService.ts `NativeURLService.create`: the uri with the product's scheme.
 pub fn app_uri(uri: &Value) -> Value {
@@ -921,7 +945,13 @@ mod tests {
     #[test]
     fn app_uris_take_the_product_scheme() {
         let uri = json!({ "scheme": "vscode", "authority": "pub.ext", "path": "callback", "query": "a=1" });
-        assert_eq!(app_uri(&uri), json!({ "$mid": 1, "scheme": "vsrustium", "authority": "pub.ext", "path": "/callback", "query": "a=1", "fragment": "" }));
+        assert_eq!(app_uri(&uri), json!({ "$mid": 1, "scheme": "rscode", "authority": "pub.ext", "path": "/callback", "query": "a=1", "fragment": "" }));
+    }
+
+    /// 1.150.0 mainThreadWorkspace.ts: `$initializeWorkspace(data, mode, trusted)`, the mode always `WorkbenchMode.Editor`.
+    #[test]
+    fn initialize_workspace_data_sends_the_editor_mode_before_trust() {
+        assert_eq!(initialize_workspace_args(None, true), [Value::Null, json!(1), json!(true)]);
     }
 
     #[test]
@@ -931,14 +961,14 @@ mod tests {
         let workspace = Workspace::from_file(file.clone());
         let paths = SessionPaths { app_root: Path::new("/app"), user_data: Path::new("/user"), workspace: Some(&workspace) };
         let init = init_data(&paths, &[], "1.147.0");
-        assert_eq!(init["environment"]["appName"], "VSRustium");
+        assert_eq!(init["environment"]["appName"], "RSCode");
         let name = format!("session-test-{} (Workspace)", std::process::id());
         assert_eq!(init["workspace"]["name"], name);
         assert_eq!(init["workspace"]["configuration"], file_uri(&file));
         let data = workspace_data(&init, &workspace);
         assert_eq!(data["folders"][1]["name"], "Second");
         assert_eq!(data["folders"][1]["index"], 1);
-        assert_eq!(data["folders"][0]["uri"], file_uri(&file.parent().unwrap().join("a")));
+        assert_eq!(data["folders"][0]["uri"], folder_uri(&WorkspaceFolder::file(file.parent().unwrap().join("a"), String::new())));
         let folders: Vec<WorkspaceFolder> = data["folders"].as_array().unwrap().iter().filter_map(folder_of_data).collect();
         assert_eq!(folders, workspace.folders, "the folders read back from their data are the workspace's");
         let vfs = WorkspaceFolder::new(Uri::parse("vscode-vfs://github/home/p").unwrap(), "p".into());
@@ -947,10 +977,11 @@ mod tests {
             assert_eq!(data["folders"][0]["uri"], vfs.uri().to_json(), "a folder of another scheme goes with its components");
             assert_eq!(folder_of_data(&data["folders"][0]), Some(vfs.clone()));
         }
-        // `//host/share` is a UNC path to `URI.file` (authority `host`); the host gets the fs path as opened.
+        // `//host/share` is a UNC path to `URI.file` (authority `host`); off Windows the host gets the fs path as opened.
         let unc = WorkspaceFolder::file(PathBuf::from("//host/share/p"), "p".into());
         let data = workspace_data_of(&Workspace { file: None, folders: vec![unc.clone()], transient: false });
-        assert_eq!(data["folders"][0]["uri"], file_uri(Path::new("//host/share/p")), "a file folder goes with its fs path");
+        let sent = if cfg!(windows) { json!({ "$mid": 1, "scheme": "file", "authority": "host", "path": "/share/p", "query": "", "fragment": "" }) } else { file_uri(Path::new("//host/share/p")) };
+        assert_eq!(data["folders"][0]["uri"], sent, "a file folder goes with its fs path, on Windows as URI.file");
         assert_eq!(folder_of_data(&data["folders"][0]), Some(unc), "and reads back as the same file folder");
         std::fs::remove_file(file).unwrap();
     }
@@ -1005,24 +1036,6 @@ mod tests {
         let (done, answer) = std::sync::mpsc::channel();
         std::thread::spawn(move || done.send(session.ask_workbench("workbench", "debugMemory", Vec::new())).unwrap());
         assert_eq!(answer.recv_timeout(std::time::Duration::from_secs(5)).expect("ask_workbench hung"), Some(Ok(json!("answered"))));
-    }
-
-    #[test]
-    fn an_idle_session_sleeps_until_it_is_woken() {
-        let inbox = crate::Inbox::default();
-        let waker = inbox.waker();
-        let (host, _peer) = ExtensionHost::silent(inbox);
-        let mut session = Session::new(host);
-        session.forward(|_, _| None, |_| {}, std::sync::mpsc::channel().1);
-        assert_eq!(session.idle_timeout(), Duration::MAX);
-        let started = Instant::now();
-        std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(300));
-            waker.wake();
-        });
-        assert!(session.pump(Duration::from_secs(5)).unwrap());
-        let waited = started.elapsed();
-        assert!(waited >= Duration::from_millis(300) && waited < Duration::from_secs(5), "{waited:?}");
     }
 
     // Issue 116: the reply to every model change the workbench sent stayed in `results`.

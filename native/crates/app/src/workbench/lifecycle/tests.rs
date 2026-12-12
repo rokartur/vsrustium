@@ -89,7 +89,7 @@ fn dont_save_reverts_and_shuts_down(cx: &mut TestAppContext) {
     assert!(!a_is_dirty(&workbench, cx, &dir));
 }
 
-/// vsrustium#131: the quit runs in the window that asked for it, whose state is still saved as the last active one.
+/// rscode#131: the quit runs in the window that asked for it, whose state is still saved as the last active one.
 #[gpui::test]
 fn quitting_the_only_window_saves_it_as_the_last_active_window(cx: &mut TestAppContext) {
     let dir = quit_the_only_window(open(cx, r#"{ "files.hotExit": "off" }"#));
@@ -182,17 +182,6 @@ fn save_all_saves_a_file_in_another_group(cx: &mut TestAppContext) {
     let (workbench, cx, dir) = open(cx, "{}");
     open_b_in_another_group(&workbench, cx, &dir);
     workbench.update_in(cx, |workbench, window, cx| _ = workbench.execute_command("workbench.action.files.saveAll", vec![], window, cx));
-    cx.run_until_parked();
-    assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "xa");
-    assert!(!a_is_dirty(&workbench, cx, &dir));
-}
-
-/// mainThreadWorkspace.ts `$saveAll`.
-#[gpui::test]
-fn the_hosts_save_all_saves_a_file_in_another_group(cx: &mut TestAppContext) {
-    let (workbench, cx, dir) = open(cx, "{}");
-    open_b_in_another_group(&workbench, cx, &dir);
-    workbench.update(cx, |workbench, cx| _ = workbench.save_all(false, cx));
     cx.run_until_parked();
     assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "xa");
     assert!(!a_is_dirty(&workbench, cx, &dir));

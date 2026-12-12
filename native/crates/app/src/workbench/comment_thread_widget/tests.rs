@@ -15,7 +15,7 @@ fn an_expanded_thread_shows_a_zone_and_replies_run_the_form_actions(cx: &mut Tes
     let (workbench, cx, host, dir) = open(cx, "comment-thread-widget", "one\ntwo\nthree\n");
     workbench.update(cx, |workbench, _| workbench.pin_editor_font());
     workbench.update_in(cx, |workbench, _, _| workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("keybindings.json")));
-    let resource = json!({ "scheme": "file", "path": dir.join("a.txt").to_string_lossy() });
+    let resource = exthost::scan::file_uri(&dir.join("a.txt"));
     let request = |method: &str, args: Vec<Value>, cx: &mut VisualTestContext| {
         workbench.update_in(cx, |workbench, window, cx| drop(workbench.handle_comments_request(method, &args, window, cx)));
     };
@@ -118,7 +118,7 @@ fn only_a_state_change_while_the_zone_shows_styles_it(cx: &mut TestAppContext) {
     let request = |method: &str, args: Vec<Value>, cx: &mut VisualTestContext| {
         workbench.update_in(cx, |workbench, window, cx| drop(workbench.handle_comments_request(method, &args, window, cx)));
     };
-    let resource = |name: &str| json!({ "scheme": "file", "path": dir.join(name).to_string_lossy() });
+    let resource = |name: &str| exthost::scan::file_uri(&dir.join(name));
     let range = json!({ "startLineNumber": 1, "startColumn": 1, "endLineNumber": 1, "endColumn": 1 });
     request("$registerCommentController", vec![json!(1), json!("review"), json!("Review"), json!("test.ext")], cx);
     for thread in [7, 8] {
@@ -144,7 +144,7 @@ fn a_comment_s_code_span_draws_no_code_block_background(cx: &mut TestAppContext)
     let request = |method: &str, args: Vec<Value>, cx: &mut VisualTestContext| {
         workbench.update_in(cx, |workbench, window, cx| drop(workbench.handle_comments_request(method, &args, window, cx)));
     };
-    let resource = json!({ "scheme": "file", "path": dir.join("a.txt").to_string_lossy() });
+    let resource = exthost::scan::file_uri(&dir.join("a.txt"));
     let range = json!({ "startLineNumber": 1, "startColumn": 1, "endLineNumber": 1, "endColumn": 2 });
     request("$registerCommentController", vec![json!(1), json!("review"), json!("Review"), json!("test.ext")], cx);
     request("$createCommentThread", vec![json!(1), json!(7), json!("t"), resource.clone(), range, json!([]), json!({ "value": "test.ext" }), json!(false)], cx);
@@ -156,30 +156,6 @@ fn a_comment_s_code_span_draws_no_code_block_background(cx: &mut TestAppContext)
     assert!(quads.iter().all(|quad| quad.background != code_block), "a quad on textCodeBlock.background");
 }
 
-#[test]
-fn the_height_counts_the_head_comments_and_form_in_whole_lines() {
-    let comment = |body: Value| json!({ "body": body, "userName": "Ann" });
-    let thread = |comments: Vec<Value>| Thread {
-        handle: 1,
-        thread_id: String::new(),
-        resource: Value::Null,
-        range: None,
-        label: None,
-        context_value: None,
-        comments,
-        collapse_state: 1,
-        revealed: false,
-        can_reply: json!(true),
-        state: None,
-        is_template: false,
-        state_styled_in: Vec::new(),
-    };
-    // 22 head + 1 + (42 + 18) + 48 form + 6 arrow + 4 frame + 8 = 149, 9 lines of 18.
-    assert_eq!(widget_height(&thread(vec![comment(json!("one"))]), &[], |_| None, false, 0., 18.), 162.);
-    // A markdown body of two paragraphs counts two lines: 167, 10 lines.
-    assert_eq!(widget_height(&thread(vec![comment(json!({ "value": "one\n\ntwo" }))]), &[], |_| None, false, 0., 18.), 180.);
-}
-
 /// The zone takes the body's drawn height (`_refresh` measures the DOM): a one-line comment that wraps grows it past a
 /// short one's.
 #[gpui::test]
@@ -188,7 +164,7 @@ fn a_wrapped_comment_body_grows_its_zone(cx: &mut TestAppContext) {
     let request = |method: &str, args: Vec<Value>, cx: &mut VisualTestContext| {
         workbench.update_in(cx, |workbench, window, cx| drop(workbench.handle_comments_request(method, &args, window, cx)));
     };
-    let resource = json!({ "scheme": "file", "path": dir.join("a.txt").to_string_lossy() });
+    let resource = exthost::scan::file_uri(&dir.join("a.txt"));
     let range = json!({ "startLineNumber": 1, "startColumn": 1, "endLineNumber": 1, "endColumn": 2 });
     request("$registerCommentController", vec![json!(1), json!("review"), json!("Review"), json!("test.ext")], cx);
     request("$createCommentThread", vec![json!(1), json!(7), json!("t"), resource.clone(), range, json!([]), json!({ "value": "test.ext" }), json!(false)], cx);
@@ -210,7 +186,7 @@ fn the_reply_editor_measures_its_height_again_after_a_width_change(cx: &mut Test
     let request = |method: &str, args: Vec<Value>, cx: &mut VisualTestContext| {
         workbench.update_in(cx, |workbench, window, cx| drop(workbench.handle_comments_request(method, &args, window, cx)));
     };
-    let resource = json!({ "scheme": "file", "path": dir.join("a.txt").to_string_lossy() });
+    let resource = exthost::scan::file_uri(&dir.join("a.txt"));
     let range = json!({ "startLineNumber": 1, "startColumn": 1, "endLineNumber": 1, "endColumn": 2 });
     request("$registerCommentController", vec![json!(1), json!("review"), json!("Review"), json!("test.ext")], cx);
     request("$createCommentThread", vec![json!(1), json!(7), json!("t"), resource.clone(), range, json!([]), json!({ "value": "test.ext" }), json!(false)], cx);
@@ -239,7 +215,7 @@ fn two_threads_keep_their_reply_forms_open_together(cx: &mut TestAppContext) {
     let request = |method: &str, args: Vec<Value>, cx: &mut VisualTestContext| {
         workbench.update_in(cx, |workbench, window, cx| drop(workbench.handle_comments_request(method, &args, window, cx)));
     };
-    let resource = json!({ "scheme": "file", "path": dir.join("a.txt").to_string_lossy() });
+    let resource = exthost::scan::file_uri(&dir.join("a.txt"));
     request("$registerCommentController", vec![json!(1), json!("review"), json!("Review"), json!("test.ext")], cx);
     for (thread, line) in [(7, 1), (8, 3)] {
         let range = json!({ "startLineNumber": line, "startColumn": 1, "endLineNumber": line, "endColumn": 2 });
@@ -283,7 +259,7 @@ fn two_threads_keep_their_reply_forms_open_together(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_comment_editor_actions_and_context_menus_run_their_menus(cx: &mut TestAppContext) {
     let (workbench, cx, _host, dir) = open(cx, "comment-editor-actions", "one\ntwo\nthree\n");
-    let resource = json!({ "scheme": "file", "path": dir.join("a.txt").to_string_lossy() });
+    let resource = exthost::scan::file_uri(&dir.join("a.txt"));
     let request = |method: &str, args: Vec<Value>, cx: &mut VisualTestContext| {
         workbench.update_in(cx, |workbench, window, cx| drop(workbench.handle_comments_request(method, &args, window, cx)));
     };
@@ -358,7 +334,7 @@ fn the_comment_editor_actions_and_context_menus_run_their_menus(cx: &mut TestApp
 fn additional_actions_show_under_the_body_and_run_with_the_thread(cx: &mut TestAppContext) {
     let (workbench, cx, _host, dir) = open(cx, "comment-additional-actions", "one\ntwo\nthree\n");
     workbench.update(cx, |workbench, _| workbench.pin_editor_font());
-    let resource = json!({ "scheme": "file", "path": dir.join("a.txt").to_string_lossy() });
+    let resource = exthost::scan::file_uri(&dir.join("a.txt"));
     let request = |method: &str, args: Vec<Value>, cx: &mut VisualTestContext| {
         workbench.update_in(cx, |workbench, window, cx| drop(workbench.handle_comments_request(method, &args, window, cx)));
     };

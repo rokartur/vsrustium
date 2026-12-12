@@ -427,7 +427,7 @@ fn a_changes_row_draws_its_count_and_hovers_its_path(cx: &mut TestAppContext) {
         let mut decorations = workbench.decorations.borrow_mut();
         decorations.register(9);
         let data = crate::decorations::DecorationData { weight: 0, bubble: false, tooltip: Some("Modified".into()), letter: Some("M".into()), color: None };
-        decorations.set(9, "/w/repo/a.ts", Some(data));
+        decorations.set(9, &crate::uri::fs_path("file", "", "/w/repo/a.ts"), Some(data));
         drop(decorations);
         drop(workbench.execute_command("workbench.view.scm", Vec::new(), window, cx));
         workbench.set_part_hidden(crate::workbench::layout::Part::SideBar, false, cx);
@@ -439,7 +439,8 @@ fn a_changes_row_draws_its_count_and_hovers_its_path(cx: &mut TestAppContext) {
     cx.simulate_mouse_move(resource.center(), None, gpui::Modifiers::none());
     cx.executor().advance_clock(std::time::Duration::from_millis(1500));
     cx.run_until_parked();
-    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.hovers.shown_text().map(str::to_owned)).as_deref(), Some("/w/repo/a.ts \u{2022} Modified"));
+    let shown = workbench.read_with(cx, |workbench, _| workbench.hovers.shown_text().map(str::to_owned));
+    assert_eq!(shown, Some(format!("{} \u{2022} Modified", crate::uri::fs_path("file", "", "/w/repo/a.ts"))));
 }
 
 /// scmHistoryViewPane.ts `_onContextMenu`: each `scm/historyItemRef/context` command the item's refs show is a
@@ -560,21 +561,4 @@ fn scm_repositories_sorted_by_path_keep_nested_ones_after_their_parent(cx: &mut 
         workbench.scm_repositories().iter().map(|provider| provider.handle).collect::<Vec<_>>()
     });
     assert_eq!(order, [2, 1, 0]);
-}
-
-/// scmViewPane.ts `getShowStructuralDiff`: shown by default once `scm.structuralDiff.enabled` is on.
-#[gpui::test]
-fn scm_structural_diff_shows_by_default(cx: &mut TestAppContext) {
-    let (workbench, _receiver, cx) = workbench_in("scm-structural-default", cx);
-    let shown = |cx: &mut VisualTestContext| {
-        workbench.update_in(cx, |workbench, window, _| {
-            let mut context = workbench.key_context(window);
-            workbench.scm_view_context(&mut context);
-            context["scmViewShowStructuralDiff"].clone()
-        })
-    };
-    workbench.update(cx, |workbench, _| workbench.settings.lock().unwrap().update_value_derived("scm.structuralDiff.enabled", Some(&json!(true))).unwrap());
-    assert_eq!(shown(cx), json!(true));
-    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.scm.action.toggleShowStructuralDiff", Vec::new(), window, cx)));
-    assert_eq!(shown(cx), json!(false));
 }

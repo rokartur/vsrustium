@@ -24,7 +24,7 @@ fn etag_is_mtime_base_29_and_size_base_31() {
 
 fn scratch() -> PathBuf {
     static MADE: AtomicUsize = AtomicUsize::new(0);
-    let dir = std::env::temp_dir().join(format!("vsrustium-backup-tracker-{}-{}", std::process::id(), MADE.fetch_add(1, Ordering::Relaxed)));
+    let dir = std::env::temp_dir().join(format!("rscode-backup-tracker-{}-{}", std::process::id(), MADE.fetch_add(1, Ordering::Relaxed)));
     std::fs::create_dir_all(dir.join("folder/.vscode")).unwrap();
     std::fs::write(dir.join("folder/a.txt"), "a").unwrap();
     dir
@@ -188,6 +188,42 @@ fn hot_exit_off_asks(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(backups_of(&workbench, cx).is_empty());
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// electron-browser workingCopyBackupTracker.ts `shouldBackupBeforeShutdown`: on Windows and Linux the app quits right
+/// after its last window closes, so closing it backs up without asking; on macOS the app stays and the close asks,
+/// which is Don't Save without dialogs.
+#[gpui::test]
+fn closing_the_last_window_backs_up_on_windows_and_linux(cx: &mut TestAppContext) {
+    let dir = scratch();
+    let (workbench, cx) = open(cx, &dir, "{}");
+    workbench.update(cx, |workbench, _| workbench.skip_dialogs = true);
+    type_x(&workbench, cx);
+    let closed = Rc::new(Cell::new(false));
+    let done = closed.clone();
+    workbench.update_in(cx, |workbench, window, cx| workbench.shutdown(ShutdownReason::Close, window, cx, move |_, _, _| done.set(true)));
+    cx.run_until_parked();
+    assert!(closed.get(), "no veto");
+    let backed_up = backups_of(&workbench, cx).len() == 1;
+    assert_eq!(backed_up, cfg!(not(target_os = "macos")), "the last window backs up everywhere but on macOS");
+    assert_eq!(std::fs::read_to_string(dir.join("folder/a.txt")).unwrap(), "a", "nothing saved");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The same close with another window open does not quit the app, so it asks on every OS.
+#[gpui::test]
+fn closing_a_window_while_another_stays_open_asks(cx: &mut TestAppContext) {
+    let other = scratch();
+    open(cx, &other, "{}");
+    let dir = scratch();
+    let (workbench, cx) = open(cx, &dir, "{}");
+    workbench.update(cx, |workbench, _| workbench.skip_dialogs = true);
+    type_x(&workbench, cx);
+    workbench.update_in(cx, |workbench, window, cx| workbench.shutdown(ShutdownReason::Close, window, cx, |_, _, _| {}));
+    cx.run_until_parked();
+    assert!(backups_of(&workbench, cx).is_empty());
+    std::fs::remove_dir_all(&dir).unwrap();
+    std::fs::remove_dir_all(&other).unwrap();
 }
 
 const NOTEBOOK: &str = "test-notebook";
