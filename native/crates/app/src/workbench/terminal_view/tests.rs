@@ -283,3 +283,66 @@ fn a_row_hovered_when_the_tabs_list_goes_shows_no_actions_when_it_comes_back(cx:
     cx.run_until_parked();
     assert_eq!(actions_shown(cx), [false, false], "after the panel closed");
 }
+
+fn cwd_pair(folder: &str, cwd: Option<&str>) -> super::WorkspaceFolderCwdPair {
+    let path = Path::new("/some-root").join(folder);
+    let cwd = cwd.map_or_else(|| path.clone(), |cwd| Path::new("/some-root").join(cwd));
+    let is_overridden = cwd != path;
+    super::WorkspaceFolderCwdPair { folder: config::workspace::WorkspaceFolder::file(path, folder.into()), cwd, is_absolute: false, is_overridden }
+}
+
+/// terminalActions.test.ts `shrinkWorkspaceFolderCwdPairs`.
+#[test]
+fn shrink_workspace_folder_cwd_pairs_keeps_one_pair_per_cwd() {
+    use super::shrink_workspace_folder_cwd_pairs as shrink;
+    let (a, b, c) = (cwd_pair("a", None), cwd_pair("b", None), cwd_pair("c", None));
+    assert_eq!(shrink(vec![]), vec![]);
+    assert_eq!(shrink(vec![a.clone()]), [a.clone()]);
+    assert_eq!(shrink(vec![a.clone(), b.clone(), c.clone()]), [a.clone(), b, c.clone()]);
+    let (b_in_a, c_in_a, d_in_c) = (cwd_pair("b", Some("a")), cwd_pair("c", Some("a")), cwd_pair("d", Some("c")));
+    assert_eq!(shrink(vec![a.clone(), b_in_a.clone(), c_in_a]), [a.clone()], "all repeated");
+    assert_eq!(shrink(vec![a.clone(), b_in_a.clone(), c.clone()]), [a.clone(), c.clone()], "two repeated + one different");
+    assert_eq!(shrink(vec![a.clone(), b_in_a.clone(), c.clone(), d_in_c.clone()]), [a.clone(), c.clone()], "two repeated + two repeated");
+    assert_eq!(shrink(vec![b_in_a, a.clone(), d_in_c, c.clone()]), [a, c], "two repeated + two repeated (reverse order)");
+}
+
+/// terminalActions.test.ts `createNewTerminal` 'should not fail with expired ServicesAccessor in multi-folder
+/// workspaces': the cwd is picked from the folders, and a canceled pick creates no terminal.
+#[gpui::test]
+fn a_new_terminal_in_a_multi_folder_workspace_starts_in_the_picked_folder(cx: &mut gpui::TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+    let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
+    let dir = std::env::temp_dir().join(format!("rscode-terminal-pick-cwd-{}", std::process::id()));
+    let (a, b) = (dir.join("a"), dir.join("b"));
+    let mut workspace = config::workspace::Workspace::folder(a);
+    workspace.folders.push(config::workspace::WorkspaceFolder::file(b.clone(), "b".into()));
+    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), Some(workspace), crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
+    let run = |command: &str, cx: &mut gpui::VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, cx| _ = workbench.execute_command(command, Vec::new(), window, cx));
+        cx.run_until_parked();
+    };
+    run("workbench.action.terminal.new", cx);
+    let (placeholder, labels) = workbench.read_with(cx, |workbench, _| {
+        let input = workbench.quick_inputs.current().expect("the cwd pick");
+        let labels: Vec<_> = input
+            .items()
+            .iter()
+            .filter_map(|entry| match entry {
+                crate::quick_input::Entry::Item(item) => Some(item.label.clone()),
+                _ => None,
+            })
+            .collect();
+        (input.placeholder.clone(), labels)
+    });
+    assert_eq!(placeholder.as_deref(), Some("Select current working directory for new terminal"));
+    assert_eq!(labels, ["a", "b"]);
+    run("quickInput.next", cx);
+    run("workbench.action.acceptSelectedQuickOpenItem", cx);
+    let cwds = |cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.terminal_view.group_instances().concat().into_iter().map(|id| workbench.terminal_view.instance(id).unwrap().launch.cwd.clone()).collect::<Vec<_>>());
+    assert_eq!(cwds(cx), [b]);
+
+    run("workbench.action.terminal.new", cx);
+    run("workbench.action.closeQuickOpen", cx);
+    assert_eq!(cwds(cx).len(), 1, "a canceled pick creates no terminal");
+}
