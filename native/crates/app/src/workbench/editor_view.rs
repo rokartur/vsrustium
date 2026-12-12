@@ -419,7 +419,7 @@ impl Workbench {
         Some(description).filter(|description| !description.is_empty())
     }
 
-    /// floatingPanels.css: the floating part's `.content` clips the strip to its 8px corners (overflow hidden). GPUI
+    /// floatingPanels.css: the floating part's `.content` clips the strip to its 7px corners (overflow hidden). GPUI
     /// clips to rectangles only, so the strip rounds the corners it reaches itself.
     fn clip_to_part_corners(&self, strip: Div) -> Div {
         if self.editor_groups.part != super::editor_groups::MAIN_PART || self.compact_density() {
@@ -872,7 +872,7 @@ impl Workbench {
         // A wrapped last row's fill starts in the tab's 2px border-block and reaches through the strip's bottom line.
         let (fill_top, fill_height) = if wrapped { (2., WRAPPED_TAB_ROW_HEIGHT - 1.) } else { (-1., TAB_STRIP_HEIGHT + 1.) };
         let fill = || surface_bg(div().absolute().top(px(fill_top)).h(px(fill_height))).border_t_1().border_color(border);
-        // The part's `.content` clips the first tab's square top left corner to its 8px radius (connectedEditorTabs.css
+        // The part's `.content` clips the first tab's square top left corner to its 7px radius (connectedEditorTabs.css
         // rounds only the fill's top right). GPUI clips to rectangles only: the fill starts past the corner and a piece
         // of the clipped shape fills it.
         let part_corner = first && !wrapped && !square_corner && clip.left == 0. && self.editor_groups.part == super::editor_groups::MAIN_PART && !self.editor_groups.drawing_inner_corners[0];
@@ -3406,8 +3406,11 @@ fn selection_label(editor: &OpenEditor) -> String {
 }
 
 const ROUNDED_PIECE_WIDTH: f32 = 10.;
-/// cornerRadius.large of the floating editor part's `.content`, the box that clips the tab strip.
-pub(super) const PART_CONTENT_RADIUS: f32 = 8.;
+/// cornerRadius.large of the floating editor card (editorBorder.css).
+pub(super) const EDITOR_CARD_RADIUS: f32 = 8.;
+/// The floating editor part's `.content`, the box that clips the tab strip: concentric with the card inside its 1px
+/// stroke (floatingPanels.css, #349847).
+pub(super) const PART_CONTENT_RADIUS: f32 = EDITOR_CARD_RADIUS - 1.;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Corner {
