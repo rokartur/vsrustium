@@ -2247,6 +2247,7 @@ impl Workbench {
             Some(_) => (self.color("statusBar.foreground"), self.color("statusBar.background")),
             None => (self.color("statusBar.noFolderForeground"), self.color("statusBar.noFolderBackground")),
         };
+        let matches_shell = self.status_bar_matches_shell(background, window.is_window_active());
         let duration = std::time::Duration::from_millis(150);
         let (background, moving) = transition::follow(&self.status_bar_background, transition::rgba_values(background), duration, transition::ease_out, !self.is_motion_reduced());
         let background = transition::values_rgba(background);
@@ -2282,6 +2283,8 @@ impl Workbench {
             .justify_between()
             .items_center()
             .px(px(if self.compact_density() { 8. } else { 12. }))
+            // floatingPanels.css `.matches-shell-background`: the items center in the bar and the gap above it.
+            .when(matches_shell, |bar| bar.pb(px(4.)))
             .bg(background)
             .text_color(foreground)
             .text_size(px(12.))
@@ -2295,6 +2298,14 @@ impl Workbench {
             .child(self.status_bar_side(left).h(px(height - 4.)))
             .child(self.status_bar_side(right).h(px(height - 4.)))
             .when(moving, |bar| bar.child(transition::next_frame()))
+    }
+
+    /// statusbarPart.ts `isPaintedWithShellBackground`: the bar, made opaque over the shell, is the shell's color; compact
+    /// density has no gap above the bar to merge with.
+    fn status_bar_matches_shell(&self, background: Rgba, active: bool) -> bool {
+        let shell = self.shell_background(active);
+        let bytes = |color: Rgba| [color.r, color.g, color.b].map(|channel| (channel * 255.).round() as u8);
+        !self.compact_density() && bytes(crate::theme::make_opaque(background, shell)) == bytes(shell)
     }
 
     /// The `status.message` entry: multi-chord mode, else the latest status message (notificationsStatus.ts).
