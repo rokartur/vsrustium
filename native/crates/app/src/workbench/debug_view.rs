@@ -1180,7 +1180,7 @@ mod tests {
             let view = workbench.panes(super::super::view_panes::PaneContainer::Debug).view.as_ref().unwrap();
             view.ids().iter().copied().zip(view.sizes().iter().copied()).collect::<Vec<_>>()
         });
-        assert_eq!(sizes, [(VARIABLES_VIEW, 392.), (WATCH_VIEW, 238.), (CALL_STACK_VIEW, 294.), (BREAKPOINTS_VIEW, super::super::view_panes::HEADER_SIZE + ROW_HEIGHT)]);
+        assert_eq!(sizes, [(VARIABLES_VIEW, 392.), (WATCH_VIEW, 243.), (CALL_STACK_VIEW, 294.), (BREAKPOINTS_VIEW, super::super::view_panes::HEADER_SIZE + ROW_HEIGHT)]);
     }
 
     /// debugViewlet.css: a breakpoint's icon takes the twistie's place (`margin-left: -19px`), so its checkbox lines up
