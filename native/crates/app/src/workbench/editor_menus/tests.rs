@@ -458,7 +458,7 @@ fn a_selecting_drag_below_the_editor_scrolls_and_selects_to_the_bottom_line(cx: 
         let bottom = editor.visible_lines(viewport).end - 1;
         assert!(editor.scroll.top > 0., "the drag scrolls down");
         // The bottom line takes the pointer's column only when it shows above the horizontal scrollbar.
-        let shown = editor.view_line_at(editor.scroll.top + viewport.height - crate::editor::HORIZONTAL_SCROLLBAR_HEIGHT - 0.1, viewport) == bottom;
+        let shown = editor.view_line_at(editor.scroll.top + viewport.height - viewport.horizontal_scrollbar_height - 0.1, viewport) == bottom;
         let column = if shown { 3 } else { format!("line {bottom}").len() };
         assert_eq!(editor.selections, [Selection { anchor: Position::new(0, 0), head: Position::new(bottom, column) }], "to the bottom line");
     });
@@ -658,5 +658,29 @@ fn the_window_edge_beside_the_editor_reveals_and_presses_its_vertical_scrollbar(
     cx.run_until_parked();
     assert!(workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().scroll.top) > 0., "a press beside the track scrolls toward it");
     cx.simulate_mouse_up(edge, MouseButton::Left, gpui::Modifiers::none());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// editorOptions.ts `EditorLayoutInfoComputer`: `editor.scrollbar.verticalScrollbarSize` and `horizontalScrollbarSize`
+/// are the code editor's `verticalScrollbarWidth` and `horizontalScrollbarHeight`; the overview ruler is as wide.
+#[gpui::test]
+fn the_code_editor_reads_the_scrollbar_sizes(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_with("scrollbar-sizes", &["a.txt"], cx);
+    workbench.update(cx, |workbench, cx| {
+        let mut settings = config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None);
+        settings.update_value_derived("editor.scrollbar.verticalScrollbarSize", Some(&json!(30))).unwrap();
+        settings.update_value_derived("editor.scrollbar.horizontalScrollbarSize", Some(&json!(20))).unwrap();
+        workbench.settings = std::sync::Arc::new(std::sync::Mutex::new(settings));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let (viewport, bounds, track) = workbench.read_with(cx, |workbench, _| {
+        let viewport = workbench.editors.viewport;
+        (viewport, workbench.text_area_bounds.get(), workbench.editors.active().unwrap().horizontal_scrollbar(viewport).track)
+    });
+    assert_eq!((viewport.vertical_scrollbar_width, viewport.horizontal_scrollbar_height), (30., 20.));
+    assert_eq!(track, (viewport.width - 30.).round(), "the horizontal track ends at the vertical scrollbar");
+    let lines = cx.debug_bounds("editor-view-lines").expect("the text area draws its lines");
+    assert_eq!(f32::from(lines.right()), bounds.right() - 30., "the lines end at the overview ruler");
     std::fs::remove_dir_all(dir).unwrap();
 }

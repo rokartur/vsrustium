@@ -16,7 +16,7 @@ use super::comment_thread_floating::{Floating, FloatingHost};
 use super::comments::{INPUT_SCHEME, Thread};
 use super::hover::{HoverContent, HoverOptions};
 use super::peek_view::UI_FONT;
-use crate::editor::{OpenEditor, Position, Selection, VERTICAL_SCROLLBAR_WIDTH, column_x};
+use crate::editor::{OpenEditor, Position, Selection, column_x};
 use crate::menus::{MenuAction, MenuId, menu_actions};
 
 #[cfg(test)]
@@ -446,7 +446,7 @@ impl Workbench {
     pub(super) fn comment_thread_widgets(&self, editor: &OpenEditor, content_left: f32, char_width: f32, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let widgets = self.comments.widgets.iter().filter(|widget| widget.model_id == editor.model_id);
         let viewport = self.editors.viewport;
-        let width = content_left + viewport.width - VERTICAL_SCROLLBAR_WIDTH;
+        let width = content_left + viewport.width - viewport.vertical_scrollbar_width;
         let mut elements = Vec::new();
         for widget in widgets {
             let Place::Zone(zone_id) = widget.place else { continue };

@@ -18,7 +18,7 @@ use super::list_scroll::ListId;
 use super::comment_thread_widget::{BODY_LINE, COMMENT_CHROME, EDIT_FORM, Place, REPLY_EDITOR_FORM, ThreadWidget, additional_actions, comment_thread_label, floating_additional_actions_height};
 use super::peek_view::UI_FONT;
 use crate::editor::injected_text::InjectionOwner;
-use crate::editor::{OpenEditor, Position, Scroll, VERTICAL_SCROLLBAR_WIDTH, Viewport, column_x};
+use crate::editor::{OpenEditor, Position, Scroll, Viewport, column_x};
 use crate::menus::{MenuAction, MenuId, menu_actions};
 
 #[cfg(test)]
@@ -288,7 +288,7 @@ impl FloatingHost {
 
     fn frame(&self) -> EditorFrame {
         let view = self.room.unwrap_or(Span { top: self.scroll.top, bottom: self.scroll.top + self.viewport.height });
-        EditorFrame { right: self.viewport.width - VERTICAL_SCROLLBAR_WIDTH, viewport: self.viewport, scroll_top: self.scroll.top, scrollable_height: self.scrollable_height, view }
+        EditorFrame { right: self.viewport.width - self.viewport.vertical_scrollbar_width, viewport: self.viewport, scroll_top: self.scroll.top, scrollable_height: self.scrollable_height, view }
     }
 }
 
@@ -388,7 +388,7 @@ impl CodeGeometry<'_> {
             let mut end = self.offset(line, end_column);
             if bottom - top > viewport.line_height {
                 // The line wraps, so its text reaches the viewport's right.
-                end = end.max(viewport.width - VERTICAL_SCROLLBAR_WIDTH);
+                end = end.max(viewport.width - viewport.vertical_scrollbar_width);
             }
             lines.push(Rect { top: top - scroll.top, left: start - scroll.left, width: (end - start).max(min_width), height: bottom - top });
         }
@@ -1293,7 +1293,7 @@ impl Workbench {
         let geometry = CodeGeometry { editor, host, range: thread.range.as_ref() };
         let code_lines = geometry.line_rects()?;
         let origin_x = -CONNECTOR_GUTTER_BLEED;
-        let width = viewport.width - VERTICAL_SCROLLBAR_WIDTH - origin_x;
+        let width = viewport.width - viewport.vertical_scrollbar_width - origin_x;
         let rows: Vec<Rect> = code_lines.iter().map(|line| Rect { top: line.top, left: line.left - OUTLINE_PADDING - origin_x, width: line.width + 2. * OUTLINE_PADDING, height: line.height }).collect();
         let outline = rows_outline(&rows, OUTLINE_CORNER_RADIUS);
         let top = floating.top - host.scroll.top;
