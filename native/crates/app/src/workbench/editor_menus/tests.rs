@@ -661,6 +661,30 @@ fn the_window_edge_beside_the_editor_reveals_and_presses_its_vertical_scrollbar(
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// edgeScrollbar.test.ts `drags from the compact card border with no left border`: in compact density the card meets
+/// the window's edge, and its 1px right border hands a press to the editor's vertical scrollbar.
+#[gpui::test]
+fn the_compact_card_border_at_the_window_edge_presses_the_editor_scrollbar(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_with("edge-scrollbar-compact", &["a.txt"], cx);
+    workbench.update(cx, |workbench, _| {
+        let mut settings = config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None);
+        settings.update_value_derived("window.density.layout", Some(&json!("compact"))).unwrap();
+        workbench.settings = std::sync::Arc::new(std::sync::Mutex::new(settings));
+    });
+    long_text(&workbench, cx);
+    let gutter = cx.debug_bounds("edge-scrollbar-gutter").expect("the compact editor card's border meets the window's right edge");
+    let bounds = workbench.read_with(cx, |workbench, _| workbench.text_area_bounds.get());
+    assert_eq!(gutter.size.width, px(1.), "only the card's border, no margin");
+    let edge = point(gutter.right() - px(0.5), px(bounds.bottom() - 20.));
+    cx.simulate_mouse_move(edge, None, gpui::Modifiers::none());
+    assert!(workbench.read_with(cx, |workbench, _| workbench.scrollbars.shown), "the border reveals the scrollbar");
+    cx.simulate_mouse_down(edge, MouseButton::Left, gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert!(workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().scroll.top) > 0., "a press on the border scrolls toward it");
+    cx.simulate_mouse_up(edge, MouseButton::Left, gpui::Modifiers::none());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// A buffer of 300 lines in `a.txt`, drawn.
 fn long_text(workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext) {
     workbench.update(cx, |workbench, _| {

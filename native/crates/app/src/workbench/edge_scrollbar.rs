@@ -49,15 +49,15 @@ impl Workbench {
         }
     }
 
-    /// The window's right card margin beside the parts at the right edge.
-    pub(super) fn edge_scrollbar_gutter(&self, left: f32, top: f32, height: f32, cx: &mut Context<Self>) -> Stateful<Div> {
+    /// The window's right card margin and the cards' border beside the parts at the right edge.
+    pub(super) fn edge_scrollbar_gutter(&self, left: f32, top: f32, width: f32, height: f32, cx: &mut Context<Self>) -> Stateful<Div> {
         div()
             .id("edge-scrollbar-gutter")
             .debug_selector(|| "edge-scrollbar-gutter".into())
             .absolute()
             .left(px(left))
             .top(px(top))
-            .w(px(super::layout::CARD_MARGIN))
+            .w(px(width))
             .h(px(height))
             .on_mouse_move(cx.listener(|workbench, event: &MouseMoveEvent, window, cx| {
                 let target = workbench.edge_target_at(event.position, window);

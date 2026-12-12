@@ -559,11 +559,13 @@ impl Workbench {
             let [x, y, w, h] = rect;
             section = section.child(div().absolute().left(px(x)).top(px(y)).w(px(w)).h(px(h)).flex().pl(px(left)).pt(px(top)).pr(px(right)).pb(px(bottom)).child(content));
         }
-        // edgeScrollbar.ts: the margin beside every outer right card, the editor's, a side bar's or the panel's.
+        // edgeScrollbar.ts: the margin and the card's 1px right border beside every outer right card, the editor's, a
+        // side bar's or the panel's; in compact density only the border (the event target is then the `.part` itself).
         let outer_right = parts.iter().filter(|(_, [x, _, w, _])| x + w >= width - 0.5).map(|(_, [_, y, _, h])| (*y, y + h));
-        let span = outer_right.reduce(|(top, bottom), (y, end)| (top.min(y), bottom.max(end))).filter(|_| !compact);
+        let span = outer_right.reduce(|(top, bottom), (y, end)| (top.min(y), bottom.max(end)));
         if let Some((top, bottom)) = span {
-            section = section.child(self.edge_scrollbar_gutter(width - super::layout::CARD_MARGIN, top, bottom - top, cx));
+            let gutter = if compact { 1. } else { super::layout::CARD_MARGIN + 1. };
+            section = section.child(self.edge_scrollbar_gutter(width - gutter, top, gutter, bottom - top, cx));
         }
         let section = section
             .children(sashes.into_iter().map(|(sash, state, bounds)| self.part_sash(sash, state, bounds, cx)))
