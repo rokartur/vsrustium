@@ -425,7 +425,7 @@ impl Workbench {
         if self.editor_groups.part != super::editor_groups::MAIN_PART || self.compact_density() {
             return strip;
         }
-        let [inner_left, inner_right] = self.editor_groups.drawing_inner_corners;
+        let [inner_left, inner_right, ..] = self.editor_groups.drawing_inner_corners;
         strip.when(!inner_left, |strip| strip.rounded_tl(px(PART_CONTENT_RADIUS))).when(!inner_right, |strip| strip.rounded_tr(px(PART_CONTENT_RADIUS)))
     }
 
@@ -3398,7 +3398,7 @@ fn selection_label(editor: &OpenEditor) -> String {
 
 const ROUNDED_PIECE_WIDTH: f32 = 10.;
 /// cornerRadius.large of the floating editor part's `.content`, the box that clips the tab strip.
-const PART_CONTENT_RADIUS: f32 = 8.;
+pub(super) const PART_CONTENT_RADIUS: f32 = 8.;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Corner {
