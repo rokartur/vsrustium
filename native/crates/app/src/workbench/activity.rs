@@ -187,28 +187,16 @@ impl Workbench {
         text
     }
 
-    fn container_badge_content(&self, container: &str) -> Option<BadgeContent> {
+    pub(super) fn container_activity_badge(&self, container: &'static str, compact: bool) -> Option<Div> {
         if !self.badges_enabled(container) {
             return None;
         }
-        visible_badge(&self.container_badges(container))
-    }
-
-    pub(super) fn container_activity_badge(&self, container: &str) -> Option<Div> {
-        Some(self.activity_badge(self.container_badge_content(container)?))
-    }
-
-    pub(super) fn compact_activity_badge(&self, container: &'static str) -> Option<Div> {
-        let badge = self.render_activity_badge(self.container_badge_content(container)?, true);
-        Some(badge.debug_selector(move || format!("compact-badge-{container}")))
-    }
-
-    pub(super) fn activity_badge(&self, content: BadgeContent) -> Div {
-        self.render_activity_badge(content, false)
+        let content = visible_badge(&self.container_badges(container))?;
+        Some(self.activity_badge(content, compact).debug_selector(move || format!("badge-{container}")))
     }
 
     /// paneCompositePart.css and modernUI/tabs.css use a smaller badge on horizontal activity items.
-    fn render_activity_badge(&self, content: BadgeContent, compact: bool) -> Div {
+    pub(super) fn activity_badge(&self, content: BadgeContent, compact: bool) -> Div {
         let foreground = self.color("activityBarBadge.foreground");
         let (top, right, size) = if compact { (13., 2., 13.) } else { (18., 3., 16.) };
         let badge = div()
@@ -234,6 +222,8 @@ impl Workbench {
                 badge.min_w(px(size)).px(px(padding)).text_size(px(font)).font_weight(gpui::FontWeight::SEMIBOLD).line_height(px(size)).child(text)
             }
             BadgeContent::Progress => badge.w(px(size)).child(progress_badge_icon(foreground)),
+            // activityaction.css `.codicon.badge-content` uses 13px. paneCompositePart.css `.badge.compact.icon-badge`
+            // uses `codiconFontSize.compact` from baseSizes.ts (12px).
             BadgeContent::Icon(icon) => badge.w(px(size)).child(self.badge_icon(icon, if compact { 12. } else { 13. }, foreground)),
         }
     }

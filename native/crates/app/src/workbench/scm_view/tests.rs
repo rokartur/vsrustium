@@ -459,7 +459,7 @@ fn the_horizontal_activity_bar_shows_scm_count_and_progress(cx: &mut TestAppCont
     let (workbench, _receiver, cx) = workbench_in("scm-activity-badge", cx);
     let badge = |cx: &mut VisualTestContext| {
         cx.update(|window, cx| drop(window.draw(cx)));
-        cx.debug_bounds("compact-badge-workbench.view.scm")
+        cx.debug_bounds("badge-workbench.view.scm")
     };
     workbench.update_in(cx, |workbench, window, cx| {
         workbench.update_setting("workbench.activityBar.location", json!("top"));
