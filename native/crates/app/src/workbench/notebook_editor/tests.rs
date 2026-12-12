@@ -481,6 +481,27 @@ fn the_notebook_list_scrolls_beyond_its_last_cell_with_the_wheel(cx: &mut TestAp
     assert_eq!(scroller(cx).position().y, 50.);
 }
 
+/// edgeScrollbar.test.ts `drags a scrollbar in an overlay anchored to the outer card`: upstream's notebook list draws in
+/// an overlay anchored to the editor card (notebookEditorWidget.ts `OverlayLayoutElement`), the port's in the card; the
+/// window's edge beside its track takes a press that scrolls the list.
+#[gpui::test]
+fn the_window_edge_presses_the_notebook_list_scrollbar(cx: &mut TestAppContext) {
+    use crate::workbench::list_scroll::ListId;
+    let cells: Vec<_> = (0..40).map(|i| json!({ "cellKind": 2, "language": "python", "source": format!("x = {i}"), "outputs": [], "metadata": {} })).collect();
+    let (workbench, cx, _) = workbench_with_cells(json!(cells), cx);
+    let tab = workbench.read_with(cx, |workbench, _| workbench.active_notebook_tab().unwrap().0);
+    workbench.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    let gutter = cx.debug_bounds("edge-scrollbar-gutter").expect("the editor card meets the window's right edge");
+    let list = workbench.read_with(cx, |workbench, _| workbench.list_scroller(ListId::Notebook(tab)).bounds());
+    let edge = gpui::point(gutter.right() - gpui::px(1.), list.bottom() - gpui::px(20.));
+    cx.simulate_mouse_move(edge, None, gpui::Modifiers::none());
+    cx.simulate_mouse_down(edge, gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.simulate_mouse_up(edge, gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert!(workbench.read_with(cx, |workbench, _| workbench.list_scroller(ListId::Notebook(tab)).position().y) > 0., "a press below the slider scrolls the list");
+}
+
 #[gpui::test]
 fn the_cell_list_takes_the_keyboard_and_enter_and_escape_move_into_and_out_of_a_cell(cx: &mut TestAppContext) {
     let cells = json!([
