@@ -2110,7 +2110,8 @@ impl Workbench {
                         workbench.explorer_import(paths, window, cx);
                     }))
                 })
-                .when(!is_edited, |row| {
+                // The placeholder of a new item has its parent's path: it is never the target of a command (explorerService.ts `getContext`).
+                .when(!is_edited && !row.is_new, |row| {
                     let target = path.clone();
                     row.on_mouse_down(MouseButton::Right, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
                         cx.stop_propagation();

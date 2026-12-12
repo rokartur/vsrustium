@@ -83,6 +83,27 @@ fn new_file_takes_a_validated_name_and_opens(cx: &mut TestAppContext) {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// explorerService.test.ts (1.150.0 #352019): a rename started while a new item is named cancels it, so no nameless
+/// placeholder, whose path is its parent folder's, stays behind; a second New File while naming one goes next to it.
+#[gpui::test]
+fn explorer_new_file_placeholder_never_outlives_its_edit(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = explorer("explorer-placeholder", cx);
+    let placeholders = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.folder.as_ref().unwrap().rows().into_iter().filter(|row| row.is_new).map(|row| row.path).collect::<Vec<_>>());
+    select(&workbench, &dir.join("sub"), cx);
+    run(&workbench, "explorer.newFile", cx);
+    run(&workbench, "explorer.newFile", cx);
+    assert_eq!(placeholders(cx), [dir.join("sub")], "one placeholder, in the folder of the first");
+
+    // The selection moves without the focus, which would end the edit on its own.
+    workbench.update(cx, |workbench, _| workbench.folder.as_mut().unwrap().set_selection(&dir.join("a.txt")));
+    run(&workbench, "renameFile", cx);
+    let renamed = workbench.read_with(cx, |workbench, _| workbench.explorer.edit.as_ref().map(|edit| edit.renamed.clone()));
+    assert_eq!((placeholders(cx), renamed), (Vec::new(), Some(Some(dir.join("a.txt")))));
+    cx.simulate_keystrokes("escape");
+    assert_eq!(names(&dir), ["a.txt", "sub"]);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 #[gpui::test]
 fn dragging_a_file_onto_a_folder_moves_it_and_alt_copies(cx: &mut TestAppContext) {
     let (dir, _workbench, cx) = explorer("explorer-dnd", cx);
