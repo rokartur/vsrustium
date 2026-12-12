@@ -528,24 +528,27 @@ impl Workbench {
         self.run_command_until_done(id, args, window, cx).detach();
     }
 
-    /// `run_code_lens_command` as a task that ends when the command is done.
-    pub(super) fn run_command_until_done(&mut self, id: &str, args: Vec<Value>, window: &mut Window, cx: &mut Context<Self>) -> Task<()> {
+    /// `run_code_lens_command` as a task that ends when the command is done, with whether it succeeded.
+    pub(super) fn run_command_until_done(&mut self, id: &str, args: Vec<Value>, window: &mut Window, cx: &mut Context<Self>) -> Task<bool> {
         let outcome = self.execute_command(id, args, window, cx);
         let pending = match outcome {
-            Outcome::Ready(Ok(_)) => return Task::ready(()),
+            Outcome::Ready(Ok(_)) => return Task::ready(true),
             Outcome::Ready(Err(error)) => {
                 self.notify_error(error_message(&error));
-                return Task::ready(());
+                return Task::ready(false);
             }
             Outcome::Pending(pending) => pending,
         };
-        cx.spawn(async move |workbench, cx| {
-            if let Ok(Err(error)) = pending.await {
+        cx.spawn(async move |workbench, cx| match pending.await {
+            Ok(Ok(_)) => true,
+            Ok(Err(error)) => {
                 let _ = workbench.update(cx, |workbench, cx| {
                     workbench.notify_error(error_message(&error));
                     cx.notify();
                 });
+                false
             }
+            Err(_) => false,
         })
     }
 

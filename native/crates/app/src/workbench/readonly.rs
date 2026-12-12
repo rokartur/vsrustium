@@ -159,6 +159,10 @@ impl Workbench {
         if self.call_stack_frame(editor).is_some() {
             return Some(Readonly::Editor);
         }
+        // commentReply.ts `setFormBusy`: `readOnly` while an action of the reply's form runs.
+        if editor.document().scheme == super::comments::INPUT_SCHEME && self.comments.forms.iter().any(|form| form.busy.is_some() && editor.document().path == form.path) {
+            return Some(Readonly::Editor);
+        }
         self.readonly(&editor.document().scheme, &editor.document().path)
     }
 

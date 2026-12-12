@@ -10,6 +10,7 @@ use gpui::{AnyElement, Context, MouseButton, PathBuilder, Rgba, Window, canvas, 
 use serde_json::{Value, json};
 
 use super::Workbench;
+use super::activity::CompositeProgress;
 use super::comment_node::{REACTIONS_ROW, comment_text};
 use super::comment_thread_floating::{Floating, FloatingHost};
 use super::comments::{INPUT_SCHEME, Thread};
@@ -63,7 +64,14 @@ pub(super) struct Reply {
     /// `_runningEditorActions`: its editor actions still running, which can take the focus from it, such as to show
     /// a file dialog, without it collapsing (#350755).
     pub running_actions: usize,
+    /// `_isRunningFormAction` (#350396): when an action of the form started running; the form takes no other input.
+    pub busy: Option<std::time::Instant>,
+    /// The busy form's progress bar shows, `FORM_ACTION_PROGRESS_DELAY` after the action started.
+    pub progress_shown: bool,
 }
+
+/// commentReply.ts: how long an action of the form runs before its progress shows, so quick actions don't flash it.
+const FORM_ACTION_PROGRESS_DELAY: std::time::Duration = std::time::Duration::from_millis(200);
 
 impl Workbench {
     /// Every expanded thread gets a zone in each open editor of its resource, sized to its comments, or a floating
@@ -241,7 +249,7 @@ impl Workbench {
         let document = crate::editor::TextDocument::from_text(INPUT_SCHEME, &path, text, "utf8".into(), Some("markdown"), &self.languages, &self.settings.lock().unwrap());
         let index = self.editors.open_model(document);
         self.editors.models[index].move_to_document_edge(true, false);
-        self.comments.forms.push(Reply { controller, thread, comment, path, running_actions: 0 });
+        self.comments.forms.push(Reply { controller, thread, comment, path, running_actions: 0, busy: None, progress_shown: false });
         self.sync_comment_widgets();
         self.editors_changed(cx);
         let model_id = self.editors.models[index].model_id;
@@ -374,13 +382,48 @@ impl Workbench {
     }
 
     /// `CommentFormActions` run: the command gets the `CommentReply` (`MarshalledId.CommentThreadReply`, 9) with the
-    /// thread (`MarshalledId.CommentThread`, 7) and the typed text, then the form hides.
+    /// thread (`MarshalledId.CommentThread`, 7) and the typed text, then the form hides. The form is busy until the
+    /// command is done (#350396), so the action doesn't run twice and its comment doesn't change.
     fn run_comment_reply_action(&mut self, id: &str, controller: u64, thread: u64, window: &mut Window, cx: &mut Context<Self>) {
-        let text = self.comment_form(controller, thread, None).map(|form| self.form_text(form)).unwrap_or_default();
+        let Some(form) = self.comment_form(controller, thread, None).filter(|form| form.busy.is_none()) else { return };
+        let text = self.form_text(form);
         let marshalled = json!({ "$mid": 7, "commentControlHandle": controller, "commentThreadHandle": thread });
         let argument = json!({ "thread": marshalled, "text": text, "$mid": 9 });
-        self.run_code_lens_command(id, vec![argument], window, cx);
-        self.hide_comment_reply(controller, thread, None, window, cx);
+        self.set_comment_form_busy(controller, thread, true, window, cx);
+        let done = self.run_command_until_done(id, vec![argument], window, cx);
+        cx.spawn_in(window, async move |workbench, cx| {
+            let succeeded = done.await;
+            let _ = workbench.update_in(cx, |workbench, window, cx| {
+                workbench.set_comment_form_busy(controller, thread, false, window, cx);
+                if succeeded {
+                    workbench.hide_comment_reply(controller, thread, None, window, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// commentReply.ts `setFormBusy`: the form's buttons and default action do nothing and its editor is read-only
+    /// while busy, with a progress bar once the action has run for `FORM_ACTION_PROGRESS_DELAY`. An action can remove
+    /// its thread, and the form with it.
+    fn set_comment_form_busy(&mut self, controller: u64, thread: u64, busy: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let now = cx.background_executor().now();
+        let Some(form) = self.comment_form_mut(controller, thread, None) else { return };
+        form.busy = busy.then_some(now);
+        form.progress_shown = false;
+        cx.notify();
+        if !busy {
+            return;
+        }
+        cx.spawn_in(window, async move |workbench, cx| {
+            cx.background_executor().timer(FORM_ACTION_PROGRESS_DELAY).await;
+            let _ = workbench.update(cx, |workbench, cx| {
+                let Some(form) = workbench.comment_form_mut(controller, thread, None).filter(|form| form.busy == Some(now)) else { return };
+                form.progress_shown = true;
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// `editor.action.submitComment` (Cmd+Enter in the reply's editor): a typed reply runs the first form action.
@@ -644,12 +687,15 @@ impl Workbench {
             return form.child(button).into_any_element();
         }
         let input = self.comment_editor_box(reply, Some(prompt), floating, window, cx);
+        // review.css `.comment-form-progress`: the busy form's progress overlays the input's bottom edge.
+        let progress = reply.filter(|reply| reply.progress_shown).map(|_| self.progress_bar(CompositeProgress::Infinite { after_discrete: false }, "comment-form-progress").top(px(-2.)).debug_selector(|| "comment-form-progress".into()));
         let context = self.comment_thread_context(controller, thread, window);
+        let busy = reply.is_some_and(|reply| reply.busy.is_some());
         let mut buttons = Vec::new();
         for (index, action) in menu_actions(&self.menus, MenuId::CommentThreadActions, &context).into_iter().enumerate() {
             let MenuAction::Command { id, title, enabled, .. } = action else { continue };
             let key = format!("comment-reply-action-{id}");
-            buttons.push(self.comment_form_button(key, title, enabled, index == 0, move |workbench, window, cx| workbench.run_comment_reply_action(&id, controller, thread_handle, window, cx), cx));
+            buttons.push(self.comment_form_button(key, title, enabled && !busy, index == 0, move |workbench, window, cx| workbench.run_comment_reply_action(&id, controller, thread_handle, window, cx), cx));
         }
         let editor_actions = self.comment_editor_actions(&context, controller, thread_handle, None, cx);
         // review.css: a floating widget's form actions are 8px below the input, the form 12px above its end.
@@ -657,7 +703,8 @@ impl Workbench {
             true => div().mt(px(8.)).mb(px(12.)),
             false => div().my(px(10.)),
         };
-        form.child(input).child(actions.flex().flex_row_reverse().children(buttons.into_iter().rev()).children(editor_actions)).into_any_element()
+        let progress = div().relative().children(progress);
+        form.child(input).child(progress).child(actions.flex().flex_row_reverse().children(buttons.into_iter().rev()).children(editor_actions)).into_any_element()
     }
 
     /// commentThreadAdditionalActions.ts: a separator and the `comments/commentThread/additionalActions` buttons under
@@ -785,13 +832,15 @@ impl Workbench {
     /// after the form's own actions so they sit left of them, the first rightmost; `comment` is the edited comment.
     pub(super) fn comment_editor_actions(&self, context: &HashMap<String, Value>, controller: u64, thread: u64, comment: Option<u64>, cx: &mut Context<Self>) -> Vec<gpui::Stateful<gpui::Div>> {
         let mut buttons = Vec::new();
+        // A reply's editor actions wait while an action of its form runs.
+        let busy = comment.is_none() && self.comment_form(controller, thread, None).is_some_and(|form| form.busy.is_some());
         for action in menu_actions(&self.menus, MenuId::CommentEditorActions, context) {
             let MenuAction::Command { id, title, enabled, .. } = action else { continue };
             let key = match comment {
                 Some(comment) => format!("comment-edit-editor-action-{comment}-{id}"),
                 None => format!("comment-reply-editor-action-{id}"),
             };
-            buttons.push(self.comment_form_button(key, title, enabled, false, move |workbench, window, cx| workbench.run_comment_editor_action(&id, controller, thread, comment, window, cx), cx));
+            buttons.push(self.comment_form_button(key, title, enabled && !busy, false, move |workbench, window, cx| workbench.run_comment_editor_action(&id, controller, thread, comment, window, cx), cx));
         }
         buttons
     }
