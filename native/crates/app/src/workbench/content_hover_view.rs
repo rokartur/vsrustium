@@ -94,7 +94,9 @@ impl Workbench {
         let top = if above { anchor_top - size.height } else { anchor_top + font.line_height };
         // contentHoverWidget.ts `_updateMaxDimensions` and `_findMaximumRenderingHeight`.
         let last_size = self.content_hover.last_size;
-        let max_width = (editor_bounds.size.width * 0.66).max(750.).max(last_size.0);
+        // contentWidgets.ts `_getMaxWidth`: an overflowing widget keeps OVERFLOWING_WIDGET_WINDOW_PADDING from both window edges.
+        let page_max_width = (window_size.width - 2. * 15.).max(0.);
+        let max_width = (editor_bounds.size.width * 0.66).max(750.).max(last_size.0).min(page_max_width);
         let space = if above { space_above } else { space_below };
         let max_height = (editor_bounds.size.height / 4.).max(250.).max(last_size.1).min(space);
         let limits = ResizeLimits {
@@ -134,7 +136,7 @@ impl Workbench {
             .top(px(top))
             .map(|widget| match user_size {
                 // `_setAdjustedHoverWidgetDimensions`: the dragged size without max dimensions.
-                Some((width, _)) => widget.w(px(width)),
+                Some((width, _)) => widget.w(px(width)).max_w(px(page_max_width)),
                 // `handleContentsChanged` sets the contents to their rounded `offsetWidth` + 2, inside the 1px border.
                 None => widget.max_w(px(max_width)).when_some(set_width, |widget, width| widget.w(px(width.round() + 4.))),
             })
