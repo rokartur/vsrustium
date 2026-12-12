@@ -372,7 +372,7 @@ pub fn settings_schemas(registry: &Registry, in_workspace: bool) -> Vec<(&'stati
             insert_language_override(&mut all, &mut by_scope, key, &language_override, property.default.clone());
             continue;
         }
-        let mut schema = property.schema.clone();
+        let mut schema = (*property.schema).clone();
         schema["default"] = property.default.clone();
         all.insert(key.clone(), schema.clone());
         if property.scope == Scope::LanguageOverridable {

@@ -41,6 +41,10 @@ gpui_apple = { path = "vendor/gpui-fast/crates/gpui_apple" }
 gpui_linux = { path = "vendor/gpui-fast/crates/gpui_linux" }
 gpui_windows = { path = "vendor/gpui-fast/crates/gpui_windows" }
 
+# onig 6.5.3 with a search or match error read as no match, where the crate panics (vendor/README.md).
+[patch.crates-io]
+onig = { path = "vendor/onig" }
+
 # Dependencies (GPUI included) at opt-level 1, the port's crates at 0: settings_editor tests 21.5 s -> 4.3 s (port/notes.md "Build speed").
 [profile.dev.package."*"]
 opt-level = 1
