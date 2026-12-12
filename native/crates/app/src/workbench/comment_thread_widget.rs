@@ -633,7 +633,8 @@ impl Workbench {
         if (controller, thread) != (widget.controller, widget.thread) || !active || self.editor_groups.drawing_inactive {
             return comments;
         }
-        let outlined = comment.is_none() && self.comments.thread_focus.is_focused(window);
+        // review.css 1.150.0: a floating widget's frame shows the thread focus, its comments draw no outline.
+        let outlined = comment.is_none() && self.comments.thread_focus.is_focused(window) && !matches!(widget.place, Place::Floating(_));
         comments
             .track_focus(&self.comments.thread_focus)
             .on_key_down(cx.listener(move |workbench, event: &gpui::KeyDownEvent, _, cx| {
@@ -679,8 +680,8 @@ impl Workbench {
                 .h(px(32.))
                 .border_1()
                 .border_color(outline)
-                // review.css draws an outline outside the 32px button.
-                .when(floating, |button| button.rounded(px(4.)).h(px(34.)).m(px(-1.)))
+                // review.css 1.150.0: 4px padding around a 17px line of the widget's text, the outline outside it.
+                .when(floating, |button| button.rounded(px(4.)).h(px(27.)).m(px(-1.)))
                 .flex()
                 .items_center()
                 // review.css 1.150.0: a floating widget's button is in the widget's font, 6px in.

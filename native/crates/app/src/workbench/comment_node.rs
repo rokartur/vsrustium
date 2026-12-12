@@ -114,17 +114,18 @@ impl Workbench {
         let foreground = self.foreground_or("foreground");
         let floating = matches!(widget.place, Place::Floating(_));
         let author_weight = if floating { gpui::FontWeight::SEMIBOLD } else { gpui::FontWeight::BOLD };
-        let (reactions, picker_only) = self.comment_reactions(widget, comment, cx);
-        let (reactions, picker) = match picker_only && floating {
-            true => (None, reactions),
-            false => (reactions, None),
-        };
         let editing = comment["uniqueIdInThread"].as_u64().is_some_and(|id| self.comment_form(widget.controller, widget.thread, Some(id)).is_some());
         // commentNode.ts `setFocus`: the comment the arrows moved to has the focus outline.
         let focused = self.comments.focused_thread == Some((widget.controller, widget.thread, Some(index))) && self.comments.thread_focus.is_focused(window);
         let group = gpui::SharedString::from(format!("comment-node-{}-{}-{index}", widget.controller, widget.thread));
-        // review.css 1.150.0 (#350534): a floating comment's actions show while the pointer or the focus is in it.
+        // review.css 1.150.0 (#350534): a floating comment's actions and reaction picker show while the pointer or the
+        // focus is in it.
         let hidden_actions = floating && !focused && !editing;
+        let (reactions, picker_only) = self.comment_reactions(widget, comment, hidden_actions.then_some(&group), cx);
+        let (reactions, picker) = match picker_only && floating {
+            true => (None, reactions),
+            false => (reactions, None),
+        };
         let actions = div()
             .flex_1()
             .flex()
@@ -178,6 +179,8 @@ impl Workbench {
             .pl(px(if floating { 12. } else { 20. }))
             .pr(px(if floating { 12. } else { 16. }))
             .flex()
+            // review.css 1.150.0: a floating comment's author without an avatar has the account icon, 6px before the comment.
+            .when(floating, |node| node.child(self.icon("review-comment-avatar", 20., 16., self.foreground_or("descriptionForeground")).flex_none().mr(px(6.))))
             .child(details.children(reactions))
             .when(focused && !floating, |node| node.child(self.focus_outline()))
             // review.css 1.150.0: a floating comment's corners are rounded, its focus outline 4px inside it.
@@ -310,7 +313,8 @@ impl Workbench {
     /// `createReactionsContainer`: each reaction with a count, its icon or label and the count, active when the user
     /// reacted; a click toggles it when the controller has a reaction handler. True with the row when it holds only the
     /// picker (`.picker-only`), which a floating widget shows among the comment's actions.
-    fn comment_reactions(&self, widget: &ThreadWidget, comment: &Value, cx: &mut Context<Self>) -> (Option<AnyElement>, bool) {
+    /// With `hidden_in`, the picker shows only while the pointer is over that group.
+    fn comment_reactions(&self, widget: &ThreadWidget, comment: &Value, hidden_in: Option<&gpui::SharedString>, cx: &mut Context<Self>) -> (Option<AnyElement>, bool) {
         let handler = self.comments.controllers.iter().any(|controller| controller.handle == widget.controller && controller.reaction_handler);
         let reactions: Vec<Value> = comment["commentReactions"].as_array().into_iter().flatten().filter(|reaction| reaction["count"].as_u64().unwrap_or_default() > 0).cloned().collect();
         if reactions.is_empty() && !handler {
@@ -318,7 +322,8 @@ impl Workbench {
         }
         let picker_only = reactions.is_empty();
         // review.css `.picker-only` in a floating widget: the picker has the geometry of the actions beside it.
-        let floating_picker = picker_only && matches!(widget.place, Place::Floating(_));
+        let floating = matches!(widget.place, Place::Floating(_));
+        let floating_picker = picker_only && floating;
         let mut row = div().when(!floating_picker, |row| row.mt(px(8.)).min_h(px(25.))).flex().items_center();
         for (index, reaction) in reactions.into_iter().enumerate() {
             let label = reaction["label"].as_str().unwrap_or_default().to_owned();
@@ -333,7 +338,8 @@ impl Workbench {
             let button = div()
                 .id(gpui::SharedString::from(format!("comment-reaction-{controller}-{thread}-{}-{index}", comment["uniqueIdInThread"])))
                 .debug_selector(move || format!("comment-reaction-{index}"))
-                .ml(px(ACTION_ITEM_MARGIN))
+                // review.css 1.150.0: a floating comment's first reaction has no margin.
+                .ml(px(if floating && index == 0 { 0. } else { ACTION_ITEM_MARGIN }))
                 .px(px(4.))
                 .py(px(1.))
                 .flex()
@@ -369,7 +375,10 @@ impl Workbench {
                     let anchor = gpui::Bounds::new(event.position(), Default::default());
                     workbench.show_reaction_picker(controller, thread, &comment, anchor, window, cx);
                 }));
-            row = row.child(picker);
+            row = match hidden_in {
+                Some(group) if !picker_only => row.child(picker.invisible().group_hover(group.clone(), |picker| picker.visible())),
+                _ => row.child(picker),
+            };
         }
         (Some(row.into_any_element()), picker_only)
     }

@@ -41,16 +41,16 @@ const LAYOUT_CACHE_SIZE: usize = 500;
 /// floating widget's `.comment-form-container`.
 const REPLY_BUTTON_CHROME: f32 = 2. + 12.;
 const FORM_MARGINS: f32 = 24.;
-/// The reply button's form: 8px above, the 32px button, 12px below.
-const REPLY_BUTTON_FORM: f32 = 8. + 32. + 12.;
+/// The reply button's form: 8px above, the 25px button, 12px below.
+const REPLY_BUTTON_FORM: f32 = 8. + 25. + 12.;
 /// The head's 12px title margin, the 16px title icon with its 8px margin, 4px actions padding and each 22px action
 /// with its 4px margin (review.css 1.150.0).
 const HEAD_CHROME: f32 = 12. + 16. + 8. + 4.;
 /// review.css 1.150.0: the head's 4px padding above and below its row.
 const HEAD_PADDING: f32 = 4.;
 const HEAD_ACTION: f32 = 22. + 4.;
-/// `.review-comment`: 12px padding each side.
-const COMMENT_CHROME_WIDTH: f32 = 12. + 12.;
+/// `.review-comment`: 12px padding each side, and the 20px avatar with its 6px margin before the text (1.150.0).
+const COMMENT_CHROME_WIDTH: f32 = 12. + 12. + 20. + 6.;
 /// commentNode.ts `MAX_COMMENT_BODY_HEIGHT_EM`: 20em of the 13px body.
 const MAX_COMMENT_BODY_HEIGHT: f32 = 20. * 13.;
 /// review.css `.comment-body.collapsed`: `max-height: 4lh`.
