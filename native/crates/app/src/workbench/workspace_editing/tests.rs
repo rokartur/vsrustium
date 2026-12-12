@@ -85,6 +85,9 @@ fn folders_added_and_removed_in_a_workspace_reach_its_file_the_explorer_settings
     assert_eq!(added, Ok(()));
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "{\n\t\"folders\": [\n\t\t{\n\t\t\t\"path\": \"a\"\n\t\t},\n\t\t{\n\t\t\t\"name\": \"B\",\n\t\t\t\"path\": \"b\"\n\t\t}\n\t]\n}");
     assert_eq!(folder_names(cx), ["a", "B"]);
+    let mut watched = workbench.read_with(cx, |workbench, _| workbench.text_files.watcher.as_ref().map(files::watcher::Watcher::roots)).unwrap();
+    watched.sort();
+    assert_eq!(watched, [dir.join("a"), dir.join("b")]);
     let overrides = config::configuration::Overrides { resource: Some(&dir.join("b/x.txt")), ..Default::default() };
     assert_eq!(settings.lock().unwrap().get_value(Some("files.trimFinalNewlines"), &overrides), Some(json!(true)), "the added folder's settings apply");
     let sent: Vec<_> = messages.try_iter().filter(|message| matches!(message.method, "$acceptWorkspaceData" | "setWorkspaceFolders")).collect();
@@ -97,6 +100,9 @@ fn folders_added_and_removed_in_a_workspace_reach_its_file_the_explorer_settings
     assert_eq!(removed, Ok(()));
     assert_eq!(folder_names(cx), ["a"]);
     assert_eq!(settings.lock().unwrap().get_value(Some("files.trimFinalNewlines"), &overrides), Some(json!(false)));
+    // workspaceWatcher.test.ts (1.150.0 #350718): a folder removed after Add Folder is no longer watched.
+    let watched = workbench.read_with(cx, |workbench, _| workbench.text_files.watcher.as_ref().map(files::watcher::Watcher::roots));
+    assert_eq!(watched, Some(vec![dir.join("a")]));
 
     std::fs::write(&file, r#"{ "folders": [{ "path": "a" }, { "path": "c" }] }"#).unwrap();
     workbench.update(cx, |workbench, cx| workbench.reload_changed_settings_files(cx));
