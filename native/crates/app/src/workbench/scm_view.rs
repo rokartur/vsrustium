@@ -954,7 +954,9 @@ impl Workbench {
         // modernUI roundedCorners.css: 4px when the SCM view sits in the panel.
         let container = self.movable_view(SCM_CHANGES_VIEW).map_or(PaneContainer::Scm.container_id(), |view| self.view_container(&view));
         let in_panel = self.container_location(container) == super::layout::Part::Panel;
+        let handle = provider.handle;
         let field = div()
+            .debug_selector(move || format!("scm-input-field-{handle}"))
             .h(px(26.))
             .px(px(6.))
             .flex()
@@ -976,10 +978,9 @@ impl Workbench {
                 .text_color(self.foreground_or(&format!("inputValidation.{key}Foreground")))
                 .child(message)
         });
-        let handle = provider.handle;
         div()
             .id(gpui::SharedString::from(format!("scm-input-{handle}")))
-            .pl(px(INDENT * (1 + level) as f32 + TWISTIE - 4.))
+            .pl(px(scm_control_inset(level)))
             .pr(px(8.))
             .pt(px(4.))
             .pb(px(4.))
@@ -1032,7 +1033,7 @@ impl Workbench {
             .flex_none()
             .flex()
             .items_center()
-            .pl(px(INDENT * (1 + level) as f32 + TWISTIE - 4.))
+            .pl(px(scm_control_inset(level)))
             .pr(px(8.))
             .child(div().flex_1().h(px(26.)).flex().rounded(px(2.)).bg(background).text_color(foreground).when(!enabled, |button| button.opacity(0.4)).child(main).children(dropdown))
     }
@@ -1325,6 +1326,15 @@ impl Workbench {
         Some(button.when_some(toggled, |button, toggled| button.bg(toggled)).hover(move |button| button.bg(hover)).child(primary).child(dropdown))
     }
 
+}
+
+/// scm.css `padding-left: 11px` of the input, the action button and the notice after their tree indent; modernUI
+/// padding.css drops it for a root row (`aria-level="1"`, no repository rows), which the tree inset already offsets.
+fn scm_control_inset(level: usize) -> f32 {
+    match level {
+        0 => 8.,
+        _ => INDENT * (1 + level) as f32 + TWISTIE - 4.,
+    }
 }
 
 /// `actions` without the command `id`, then `Separator.clean`: no separator first, last or after another.

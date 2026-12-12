@@ -211,6 +211,24 @@ fn the_repositories_rows_draw_inset_guides_and_more_actions(cx: &mut TestAppCont
     });
 }
 
+/// scmInputLayout.test.ts "root controls have symmetric insets without flattening nested controls" (#350697): with no
+/// repository rows, the input sits 8px in from its row on both sides; the row sits 4px in from the view.
+#[gpui::test]
+fn a_root_scm_input_has_symmetric_insets(cx: &mut TestAppContext) {
+    let (workbench, _receiver, cx) = workbench_in("scm-input-insets", cx);
+    cx.simulate_resize(gpui::size(gpui::px(1024.), gpui::px(768.)));
+    workbench.update_in(cx, |workbench, window, cx| {
+        drop(workbench.handle_scm_request("$registerSourceControl", &register(0, "/w/zeta"), window, cx));
+        drop(workbench.execute_command("workbench.view.scm", vec![], window, cx));
+        workbench.set_part_hidden(crate::workbench::layout::Part::SideBar, false, cx);
+    });
+    cx.run_until_parked();
+    let list = cx.debug_bounds("scm-list").expect("the view draws its list");
+    let input = cx.debug_bounds("scm-input-field-0").expect("the view draws the input");
+    assert_eq!(f32::from(input.origin.x - list.origin.x), 4. + 8.);
+    assert_eq!(f32::from(list.origin.x + list.size.width - (input.origin.x + input.size.width)), 4. + 8.);
+}
+
 /// scmViewService.ts: a click selects one repository, Cmd+click adds one in `multiple` mode, `single` mode keeps the
 /// first shown, and `toggleRepositoryVisibility` in `single` mode swaps the shown repository.
 #[gpui::test]
