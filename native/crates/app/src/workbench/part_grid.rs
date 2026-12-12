@@ -706,5 +706,8 @@ impl Workbench {
     }
 }
 
+mod parts_layout_state;
+pub(super) use parts_layout_state::{PartLayout, PartsLayoutState};
+
 #[cfg(test)]
 mod tests;
