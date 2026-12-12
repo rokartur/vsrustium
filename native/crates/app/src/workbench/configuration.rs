@@ -11,6 +11,7 @@ use files::watcher::Watcher;
 use futures::StreamExt;
 use futures::channel::mpsc;
 use gpui::{Context, Window};
+use serde_json::Value;
 
 use crate::editor::{Indentation, guess_indentation};
 use crate::workbench::Workbench;
@@ -201,6 +202,17 @@ impl Workbench {
     /// `restoreProductIconTheme`.
     pub(super) fn restore_product_icon_theme(&mut self) {
         self.product_icons = crate::product_icons::settings_product_icons(&self.extensions, &self.settings.lock().unwrap());
+    }
+
+    /// mainThreadConfiguration.ts: an extension's write (`main_thread_configuration::write_request`) goes through the
+    /// configuration service, which fires the workbench's listeners and tells the extension host.
+    pub(crate) fn update_configuration(&mut self, request: &Value, cx: &mut Context<Self>) -> Result<(), String> {
+        let before = self.model_creation_options();
+        let change = exthost::main_thread_configuration::write(&mut self.settings.lock().unwrap(), request)?;
+        if !change.keys.is_empty() {
+            self.configuration_changed(&change, before, cx);
+        }
+        Ok(())
     }
 
     /// `onDidChangeConfiguration` listeners of the workbench for a change already in the settings model.

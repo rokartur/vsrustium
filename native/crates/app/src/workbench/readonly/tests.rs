@@ -136,6 +136,27 @@ fn the_host_gets_the_initial_and_changed_read_only_state_of_a_document(cx: &mut 
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// markdownEditorBridge.test.ts "propagates document read-only state": an extension's `files.readonlyInclude` write
+/// (`$updateConfigurationOption`) runs the workbench's configuration listeners, so the document turns read-only.
+#[gpui::test]
+fn an_extension_s_configuration_write_reaches_the_workbench_listeners(cx: &mut TestAppContext) {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let (workbench, cx, dir) = open_with_host(cx, "ro.md", "# Read-only", "{}", HostSync::new(sender));
+    workbench.update(cx, |workbench, _| workbench.send_host_changes());
+    let configuration = exthost::main_thread_configuration::MainThreadConfiguration::new(workbench.read_with(cx, |workbench, _| workbench.settings.clone()), false);
+    let json = exthost::rpc::Arg::Json;
+    let args = [json(serde_json::json!(5)), json(serde_json::json!("files.readonlyInclude")), json(serde_json::json!({"ro.md": true}))];
+    let request = configuration.write_request("$updateConfigurationOption", &args);
+    workbench.update_in(cx, |workbench, window, cx| {
+        let outcome = workbench.handle_host_request(exthost::session::ForwardedRequest { req: 1, proxy: "workbench", method: "updateConfiguration".into(), args: vec![request] }, window, cx);
+        assert!(matches!(outcome, crate::commands::Outcome::Ready(Ok(_))));
+    });
+    let methods: Vec<_> = receiver.try_iter().filter(|message| message.method != "$acceptDocumentsAndEditorsDelta").map(|message| (message.method, message.args.get(1).cloned())).collect();
+    assert_eq!(methods.iter().filter(|(method, _)| *method == "$acceptConfigurationChanged").count(), 1);
+    assert!(methods.iter().any(|(method, readonly)| *method == "$acceptReadonlyStateChanged" && *readonly == Some(serde_json::json!(true))), "{methods:?}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[gpui::test]
 fn an_edit_in_a_read_only_editor_shows_why_and_escape_closes_it(cx: &mut TestAppContext) {
     let (workbench, cx, dir) = open(cx, "ro.txt", "abc\ndef", r#"{"files.readonlyInclude": {"ro.txt": true}}"#);

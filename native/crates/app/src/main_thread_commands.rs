@@ -359,6 +359,13 @@ fn route(proxy: &str, method: &str) -> Option<(Path, Handler)> {
             }
             Outcome::done()
         }),
+        // mainThreadConfiguration.ts `$updateConfigurationOption` and `$removeConfigurationOption`.
+        ("workbench", "updateConfiguration") => (Forwarded, |workbench, request, _, cx| {
+            match workbench.update_configuration(&arg(&request, 0), cx) {
+                Ok(()) => Outcome::done(),
+                Err(message) => Outcome::Ready(Err(serialized_error(&message))),
+            }
+        }),
         ("workbench", "didRunFileOperation") => (Forwarded, |workbench, request, _, cx| {
             workbench.models_after_file_operation(arg(&request, 0).as_u64().unwrap_or_default(), &arg(&request, 1), cx);
             Outcome::done()
