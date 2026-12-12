@@ -8,11 +8,11 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use diff::{DiffOptions, LineRange};
+use diff::{DiffOptions, LineRange, LineRangeMapping};
 use serde_json::{Value, json};
 
 use crate::diff_editor::unchanged_regions::{OutlineSymbol, UnchangedDrag, UnchangedRegion};
-use crate::diff_editor::{ComputedDiff, Side, ZoneSide, additional_heights, range_alignment};
+use crate::diff_editor::{ComputedDiff, Side, ZoneSide, additional_heights, range_alignment, translate_position};
 use crate::editor::{OpenEditor, Position, Selection, split_query, uri_string, uri_value};
 
 /// The scheme of a multi diff editor's tab entry; its `MultiDiffInput` names the models it shows.
@@ -344,6 +344,42 @@ impl MultiDiffInput {
 /// scrolls under it, pushed up by the file's end.
 pub fn sticky_header_top(file_top: f32, file_height: f32, scroll_top: f32, header_height: f32) -> f32 {
     file_top + (scroll_top - file_top).clamp(0., (file_height - header_height).max(0.))
+}
+
+/// multiDiffEditorWidgetImpl.ts `mapToModifiedDocument`: a 1-based range of the original document in the modified
+/// one, `None` for a range that starts in deleted text.
+pub fn map_to_modified_document(range: diff::Range, mappings: &[LineRangeMapping]) -> Option<diff::Range> {
+    let start = range.start;
+    let change = mappings.iter().find(|mapping| mapping.original.contains(start.line));
+    if change.is_some_and(|change| change.inner_changes.is_none() && change.modified.is_empty()) {
+        return None;
+    }
+    if change.and_then(|change| find_inner_change(change, start)).is_some_and(|inner| inner.modified.is_empty()) {
+        return None;
+    }
+    Some(diff::Range::from_positions(translate_edge(start, mappings, true), translate_edge(range.end, mappings, false)))
+}
+
+/// `findInnerChange`: the inner change whose original text holds `position`; the text after it starts at its end.
+fn find_inner_change(change: &LineRangeMapping, position: diff::Position) -> Option<&diff::RangeMapping> {
+    change.inner_changes.as_ref()?.iter().find(|inner| inner.original.start <= position && position < inner.original.end)
+}
+
+/// `translateEdge`: an edge that only touches replaced text maps to the edge of its replacement, not over it; an edge
+/// in a change without inner changes (the legacy algorithm's larger changes) to that edge of the change's lines.
+fn translate_edge(position: diff::Position, mappings: &[LineRangeMapping], start: bool) -> diff::Position {
+    let change = mappings.iter().rfind(|mapping| mapping.original.start <= position.line);
+    if let Some(change) = change.filter(|change| change.inner_changes.is_none() && change.original.contains(position.line)) {
+        return diff::Position { line: if start { change.modified.start } else { change.modified.end }, column: 1 };
+    }
+    let touched = change.and_then(|change| change.inner_changes.as_ref()).and_then(|inner| {
+        inner.iter().find(|inner| !inner.original.is_empty() && position == if start { inner.original.end } else { inner.original.start })
+    });
+    if let Some(touched) = touched {
+        return if start { touched.modified.end } else { touched.modified.start };
+    }
+    let (from, to) = translate_position(position, mappings);
+    if start { from } else { to }
 }
 
 impl FileDiff {
@@ -723,6 +759,22 @@ mod tests {
         assert_eq!(input.navigate(false), Some((1, Some(18))));
         input.reveal(0, Some(10));
         assert!(input.files[0].unchanged.iter().all(|region| !region.hidden_modified().contains(10)));
+    }
+
+    /// multiDiffEditorWidget.test.ts: 'highlights text next to replaced text of an inline diff without the
+    /// replacement', and the change without inner changes of the legacy algorithm.
+    #[test]
+    fn an_original_range_maps_to_the_modified_document_around_replaced_and_deleted_text() {
+        let range = diff::Range::new;
+        let changes = diff::compute_diff(&lines("a\none foo two\nc\ngone\nd"), &lines("x\ny\na\none baz two\nc\nd"), DiffOptions::default()).changes;
+        assert_eq!(map_to_modified_document(range(2, 1, 2, 5), &changes), Some(range(4, 1, 4, 5)), "ends where the replaced text starts");
+        assert_eq!(map_to_modified_document(range(2, 8, 2, 12), &changes), Some(range(4, 8, 4, 12)), "starts where it ends");
+        assert_eq!(map_to_modified_document(range(3, 1, 3, 2), &changes), Some(range(5, 1, 5, 2)), "an unchanged line");
+        assert_eq!(map_to_modified_document(range(4, 2, 4, 3), &changes), None, "deleted text");
+
+        let legacy = [LineRangeMapping::new(LineRange::new(2, 3), LineRange::new(4, 5))];
+        assert_eq!(map_to_modified_document(range(2, 1, 2, 9), &legacy), Some(range(4, 1, 5, 1)));
+        assert_eq!(map_to_modified_document(range(2, 1, 4, 5), &legacy), Some(range(4, 1, 6, 5)));
     }
 
     #[test]

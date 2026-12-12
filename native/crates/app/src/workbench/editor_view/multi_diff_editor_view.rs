@@ -20,11 +20,11 @@ use super::{EditorMetrics, Workbench};
 use crate::commands::Outcome;
 use crate::contextkey::Expr;
 use crate::diff_editor::{Side, ZoneSide, diff_options, sash_left};
-use crate::editor::{EditReason, OpenEditor, Position, Scroll, TextDocument, Viewport, expand_tabs, split_query, uri_value};
+use crate::editor::{EditReason, OpenEditor, Position, Scroll, TextDocument, VerticalReveal, Viewport, expand_tabs, split_query, uri_value};
 use crate::workbench::comment_thread_floating::FloatingHost;
 use crate::workbench::comment_thread_floating_layout::Span;
 use crate::menus::{Entry, MenuId};
-use crate::multi_diff_editor::{EMPTY_MODEL, FileDiff, FileListRow, MULTI_DIFF_EDITOR_SCHEME, MultiDiffInput, Row, Variant, sticky_header_top};
+use crate::multi_diff_editor::{EMPTY_MODEL, FileDiff, FileListRow, MULTI_DIFF_EDITOR_SCHEME, MultiDiffInput, Row, Variant, map_to_modified_document, sticky_header_top};
 use crate::workbench::hover::{HoverContent, HoverOptions};
 use crate::workbench::list_scroll::{ListId, ListScroller};
 use crate::workbench::host_requests::uri_parts;
@@ -272,7 +272,7 @@ impl Workbench {
             return self.open_scm_history_item_multi_diff(options, window, cx);
         }
         let resources: Vec<(Value, Value, Value)> = options["resources"].as_array().into_iter().flatten().map(|resource| (resource["originalUri"].clone(), resource["modifiedUri"].clone(), Value::Null)).collect();
-        let reveal = (options["reveal"]["modifiedUri"].clone(), options["reveal"]["range"]["startLineNumber"].as_u64().map(|line| line as usize));
+        let reveal = reveal_of(&options);
         let input = match self.multi_diff_input(&options["multiDiffSourceUri"], &options["title"], resources) {
             Ok(input) => input,
             Err(error) => return Outcome::Ready(Err(error)),
@@ -357,7 +357,7 @@ impl Workbench {
             let changes: Vec<Value> = changes.as_array().cloned().unwrap_or_default();
             let resources = changes.iter().map(|change| (change["originalUri"].clone(), change["modifiedUri"].clone(), change["modifiedUri"].clone())).collect();
             let display_id = query["historyItemDisplayId"].as_str().or(query["historyItemId"].as_str()).unwrap_or_default().to_string();
-            let reveal = (options["reveal"]["modifiedUri"].clone(), options["reveal"]["range"]["startLineNumber"].as_u64().map(|line| line as usize));
+            let reveal = reveal_of(&options);
             let result = workbench.update_in(cx, |workbench, window, cx| {
                 let mut input = workbench.multi_diff_input(&options["multiDiffSourceUri"], &options["title"], resources)?;
                 for (file, change) in input.files.iter_mut().zip(&changes) {
@@ -386,8 +386,8 @@ impl Workbench {
     }
 
     /// Opens every side's model, a missing one from its content or file system provider, then shows the editor.
-    /// `reveal` is a modified URI and the line to reveal in it.
-    fn open_multi_diff_resources(&mut self, input: MultiDiffInput, reveal: (Value, Option<usize>), window: &mut Window, cx: &mut Context<Self>) -> Outcome {
+    /// `reveal` is a modified URI and the range to reveal in its file.
+    fn open_multi_diff_resources(&mut self, input: MultiDiffInput, reveal: (Value, Option<diff::Range>), window: &mut Window, cx: &mut Context<Self>) -> Outcome {
         let reveal = side_of(&reveal.0).ok().flatten().map(|side| (side, reveal.1));
         let loaded = self.load_multi_diff_models(&input.files);
         let (sender, receiver) = futures::channel::oneshot::channel();
@@ -440,9 +440,9 @@ impl Workbench {
     }
 
     /// `openEditor` of a `MultiDiffEditorInput`: an open one of the same source is activated with the new files,
-    /// else a new one opens as a preview; `reveal` makes the file of that modified side active, at the line if any
-    /// (multiDiffEditorWidgetImpl.ts `reveal`).
-    fn show_multi_diff_editor(&mut self, input: MultiDiffInput, reveal: Option<(Side, Option<usize>)>, cx: &mut Context<Self>) {
+    /// else a new one opens as a preview; `reveal` makes the file of that modified side active and reveals the range
+    /// if any (multiDiffEditor.ts `_applyOptions`: the default side, highlighted).
+    fn show_multi_diff_editor(&mut self, input: MultiDiffInput, reveal: Option<(Side, Option<diff::Range>)>, cx: &mut Context<Self>) {
         let existing = input.source.as_ref().and_then(|source| self.editors.editors.iter().position(|editor| self.editors.multi_diffs.get(&editor.model_id).is_some_and(|open| open.source.as_ref() == Some(source))));
         match existing {
             Some(index) => {
@@ -463,10 +463,12 @@ impl Workbench {
         self.marked_text = None;
         self.update_multi_diff_editor();
         let input = self.active_multi_diff_mut().expect("shown above");
-        let revealed = reveal.and_then(|(side, line)| Some((input.files.iter().position(|file| file.modified.as_ref() == Some(&side))?, line)));
-        if let Some((file, line)) = revealed {
-            input.reveal(file, line);
-            self.scroll_multi_diff_to(file, line);
+        let revealed = reveal.and_then(|(side, range)| Some((input.files.iter().position(|file| file.modified.as_ref() == Some(&side))?, range)));
+        if let Some((file, Some(range))) = revealed {
+            self.reveal_multi_diff_range(file, range, None, true, cx);
+        } else if let Some((file, None)) = revealed {
+            input.reveal(file, None);
+            self.scroll_multi_diff_to(file, None);
         } else if input.cursor.is_none()
             // multiDiffEditorWidgetImpl.ts "Initialize first change": without an active file, the first change.
             && let Some((file, _)) = input.navigate(true)
@@ -691,6 +693,75 @@ impl Workbench {
         };
         let max = (total - view_height).max(0.);
         self.active_multi_diff_mut().expect("found above").scroll_top = target.clamp(0., max);
+    }
+
+    /// multiDiffEditorWidgetImpl.ts `reveal` of a 1-based range (#350136, #350424): the file expands and turns active,
+    /// and the list, not the file's editor, scrolls the row of the range's start to the middle, never above the file.
+    /// `side` defaults to the original document unless the file was added. Inline, an original range shows where the
+    /// modified document has it, or on its deleted row, which neither scrolls sideways nor highlights. The side's
+    /// editor scrolls the range into view sideways, and `highlight` shows it for 350ms.
+    /// The port computes a file's diff when its models open, before any reveal, so no reveal waits for a diff.
+    pub(in crate::workbench) fn reveal_multi_diff_range(&mut self, index: usize, range: diff::Range, side: Option<ZoneSide>, highlight: bool, cx: &mut Context<Self>) {
+        let side_by_side = self.diff_side_by_side();
+        let line_height = self.multi_diff_line_height();
+        let variant = self.multi_diff_variant();
+        let input = self.active_multi_diff_mut().expect("called on the active multi diff editor");
+        input.files[index].collapsed = false;
+        let caret_line = input.files[index].modified_editor.as_ref().map_or(1, |editor| editor.selection().head.line + 1);
+        input.cursor = Some((index, caret_line));
+        input.original_focused = false;
+        input.file_list_focus = None;
+        let input = self.editors.active_multi_diff().expect("found above");
+        let file = &input.files[index];
+        let (mut range, mut side, mut deleted) = (range, side.unwrap_or(if file.original.is_some() { ZoneSide::Original } else { ZoneSide::Modified }), false);
+        if side == ZoneSide::Original && !side_by_side {
+            let changes = file.diff.as_ref().map_or(&[][..], |diff| &diff.diff.changes);
+            match map_to_modified_document(range, changes) {
+                Some(modified) => (range, side) = (modified, ZoneSide::Modified),
+                None => deleted = true,
+            }
+        }
+        let rows = self.multi_diff_rows(file, side_by_side);
+        let shows_start = |row: &Row| match *row {
+            Row::Line { original, modified } => (if side == ZoneSide::Original { original } else { modified }) == Some(range.start.line - 1),
+            Row::Hidden { region, .. } => {
+                let region = &file.unchanged[region];
+                (if side == ZoneSide::Original { region.hidden_original() } else { region.hidden_modified() }).contains(range.start.line)
+            }
+            _ => false,
+        };
+        let row = rows.iter().position(shows_start).unwrap_or(0);
+        let heights: Vec<f32> = input.files.iter().map(|file| self.multi_diff_file_height(file, side_by_side, line_height)).collect();
+        let file_top: f32 = heights[..index].iter().sum();
+        let max = (heights.iter().sum::<f32>() - input.view_height.get()).max(0.);
+        let row_top = file_top + variant.editor_top + rows_height(&rows[..row], line_height, variant.placeholder_height);
+        let scroll_top = file_top.max(row_top - input.view_height.get() / 2.).clamp(0., max);
+        let focused = input.focused_editor().map(|editor| editor.model_id);
+        let viewport = file.editor(side).map(|editor| if Some(editor.model_id) == focused { self.editors.viewport } else { self.code_editor_viewport(editor.model_id) });
+        let input = self.active_multi_diff_mut().expect("found above");
+        input.scroll_top = scroll_top;
+        let (Some(editor), Some(viewport)) = (input.files[index].editor_mut(side), viewport) else { return };
+        if deleted {
+            return;
+        }
+        let document = editor.document();
+        let position = |at: diff::Position| {
+            let line = (at.line - 1).min(document.lines.len() - 1);
+            Position::new(line, (at.column - 1).min(document.lines[line].chars().count()))
+        };
+        let (start, end) = (position(range.start), position(range.end));
+        drop(document);
+        // diffEditorItemTemplate.ts `revealRangeHorizontally` renders the range first: the content is as wide as its line.
+        let width = editor.line_layout(start.line).width() * viewport.char_width;
+        editor.saw_line_width(width);
+        // The list owns the editor's vertical scroll position.
+        let top = editor.scroll.top;
+        editor.reveal_range(start, end, VerticalReveal::Simple, viewport);
+        editor.scroll.top = top;
+        let model_id = editor.model_id;
+        if highlight {
+            self.highlight_symbol_range(model_id, start, end, cx);
+        }
     }
 
     /// compressedVirtualizedScrollView.ts `_scrollableElement` of the multi diff editor of model `model`: the files'
@@ -1987,6 +2058,14 @@ pub(in crate::workbench) struct MultiDiffFloatingHost {
     left: f32,
     content_left: f32,
     content_bottom: f32,
+}
+
+/// editorCommands.ts `_workbench.openMultiDiffEditor` `reveal`: the modified URI and the 1-based range.
+fn reveal_of(options: &Value) -> (Value, Option<diff::Range>) {
+    let range = &options["reveal"]["range"];
+    let number = |key: &str| range[key].as_u64().map(|value| value.max(1) as usize);
+    let range = (|| Some(diff::Range::new(number("startLineNumber")?, number("startColumn")?, number("endLineNumber")?, number("endColumn")?)))();
+    (options["reveal"]["modifiedUri"].clone(), range)
 }
 
 fn rows_height(rows: &[Row], line_height: f32, placeholder_height: f32) -> f32 {

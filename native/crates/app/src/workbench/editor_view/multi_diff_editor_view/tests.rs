@@ -7,6 +7,8 @@ use serde_json::{Value, json};
 
 use crate::host_sync::{HostMessage, HostSync};
 use crate::languages::Languages;
+use crate::diff_editor::ZoneSide;
+use crate::editor::Position;
 use crate::multi_diff_editor::{FileListRow, Row};
 use crate::theme::load_theme;
 use crate::workbench::Workbench;
@@ -130,9 +132,137 @@ fn a_file_that_does_not_load_shows_the_binary_placeholder_and_reveal_scrolls_to_
         (input.files.iter().map(|file| file.unloadable).collect::<Vec<_>>(), input.cursor, input.scroll_top)
     });
     assert_eq!(unloadable, [true, false]);
-    assert_eq!(cursor, Some((1, 150)));
+    // multiDiffEditorWidgetImpl.ts `reveal` makes the file active and leaves its cursor.
+    assert_eq!(cursor, Some((1, 1)));
     // Line 150 sits below the binary file (header 32, placeholder 100, padding 8), so the list scrolls past it.
     assert!(scroll_top > 140., "scrolled to {scroll_top}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// multiDiffEditorWidget.test.ts `showFileBelowAnother`: a.txt against b.txt above `long` (original, modified),
+/// side by side or inline.
+fn show_file_below_another<'a>(name: &str, long: (&[String], &[String]), side_by_side: bool, cx: &'a mut TestAppContext) -> (PathBuf, gpui::Entity<Workbench>, &'a mut VisualTestContext) {
+    let (dir, workbench, _receiver, cx) = workbench_in(name, cx);
+    std::fs::write(dir.join("long-a.txt"), long.0.join("\n")).unwrap();
+    std::fs::write(dir.join("long-b.txt"), long.1.join("\n")).unwrap();
+    let setting = if side_by_side { "diffEditor.useInlineViewWhenSpaceIsLimited" } else { "diffEditor.renderSideBySide" };
+    workbench.update(cx, |workbench, _| workbench.settings.lock().unwrap().update_value_derived(setting, Some(&json!(false))).unwrap());
+    let resources = json!([
+        { "originalUri": file_uri(&dir.join("a.txt")), "modifiedUri": file_uri(&dir.join("b.txt")) },
+        { "originalUri": file_uri(&dir.join("long-a.txt")), "modifiedUri": file_uri(&dir.join("long-b.txt")) },
+    ]);
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("_workbench.openMultiDiffEditor", vec![json!({ "title": "Changes", "resources": resources })], window, cx)));
+    cx.run_until_parked();
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.diff_side_by_side()), side_by_side);
+    (dir, workbench, cx)
+}
+
+/// Reveals `range` (1-based) in the second file.
+fn reveal(workbench: &gpui::Entity<Workbench>, range: diff::Range, side: Option<ZoneSide>, highlight: bool, cx: &mut VisualTestContext) {
+    workbench.update(cx, |workbench, cx| workbench.reveal_multi_diff_range(1, range, side, highlight, cx));
+}
+
+/// Whether the list shows the second file's row that `shows` picks.
+fn list_shows(workbench: &gpui::Entity<Workbench>, shows: impl Fn(&Row) -> bool, cx: &mut VisualTestContext) -> bool {
+    workbench.read_with(cx, |workbench, _| {
+        let input = workbench.editors.active_multi_diff().unwrap();
+        let (side_by_side, line_height, variant) = (workbench.diff_side_by_side(), workbench.multi_diff_line_height(), workbench.multi_diff_variant());
+        let rows = workbench.multi_diff_rows(&input.files[1], side_by_side);
+        let row = rows.iter().position(shows).expect("the file has the row");
+        let top = workbench.multi_diff_file_height(&input.files[0], side_by_side, line_height) + variant.editor_top + super::rows_height(&rows[..row], line_height, variant.placeholder_height);
+        input.scroll_top <= top && top + line_height <= input.scroll_top + input.view_height.get()
+    })
+}
+
+fn highlight(workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext) -> Option<(u32, Position, Position)> {
+    workbench.read_with(cx, |workbench, _| workbench.goto_symbol.highlight.map(|(model, start, end, _)| (model, start, end)))
+}
+
+fn side_model(workbench: &gpui::Entity<Workbench>, side: ZoneSide, cx: &mut VisualTestContext) -> u32 {
+    workbench.read_with(cx, |workbench, _| workbench.editors.active_multi_diff().unwrap().files[1].editor(side).unwrap().model_id)
+}
+
+fn numbered(count: usize) -> Vec<String> {
+    (1..=count).map(|line| format!("line {line}")).collect()
+}
+
+/// multiDiffEditorWidget.test.ts: 'reveals a range far into a file by scrolling the list, so that later layouts keep
+/// it visible', with `highlight` only when set.
+#[gpui::test]
+fn a_reveal_scrolls_the_list_to_a_range_far_into_a_file(cx: &mut TestAppContext) {
+    let lines = numbered(400);
+    let changed: Vec<String> = lines.iter().enumerate().map(|(index, line)| if index % 3 == 0 { format!("changed {}", index + 1) } else { line.clone() }).collect();
+    let (dir, workbench, cx) = show_file_below_another("multi-diff-reveal-far", (&lines, &changed), true, cx);
+    let line_301 = |row: &Row| matches!(row, Row::Line { modified: Some(300), .. });
+    assert!(!list_shows(&workbench, line_301, cx));
+    reveal(&workbench, diff::Range::new(301, 1, 301, 1), Some(ZoneSide::Modified), false, cx);
+    assert!(list_shows(&workbench, line_301, cx));
+    assert_eq!(highlight(&workbench, cx), None);
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    assert!(list_shows(&workbench, line_301, cx), "a later layout keeps the range in view");
+    let scroll = workbench.read_with(cx, |workbench, _| workbench.editors.active_multi_diff().unwrap().files[1].modified_editor.as_ref().unwrap().scroll.top);
+    assert!(scroll > 0., "the file's editor shows the part of it the list scrolled to");
+
+    reveal(&workbench, diff::Range::new(301, 1, 301, 5), Some(ZoneSide::Modified), true, cx);
+    assert_eq!(highlight(&workbench, cx), Some((side_model(&workbench, ZoneSide::Modified, cx), Position::new(300, 0), Position::new(300, 4))));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// multiDiffEditorWidget.test.ts: 'reveals a range of the original document in the modified editor of an inline diff'
+/// and 'reveals deleted text of an inline diff in the view zone that shows it'.
+#[gpui::test]
+fn an_inline_reveal_of_an_original_range_shows_its_modified_text_or_its_deleted_row(cx: &mut TestAppContext) {
+    let lines = numbered(300);
+    let mut modified: Vec<String> = (1..=200).map(|line| format!("inserted {line}")).collect();
+    modified.extend(lines.iter().enumerate().map(|(index, line)| if index == 149 { "changed 150".to_string() } else { line.clone() }));
+    modified.retain(|line| !matches!(line.as_str(), "line 260" | "line 261"));
+    let (dir, workbench, cx) = show_file_below_another("multi-diff-reveal-inline", (&lines, &modified), false, cx);
+    // Without a side, the range is of the original document, whose line 150 is line 350 of the modified one.
+    reveal(&workbench, diff::Range::new(150, 1, 150, 9), None, true, cx);
+    assert_eq!(highlight(&workbench, cx), Some((side_model(&workbench, ZoneSide::Modified, cx), Position::new(349, 0), Position::new(349, 11))));
+    assert!(list_shows(&workbench, |row| matches!(row, Row::Line { modified: Some(349), .. }), cx));
+
+    // The deleted line 260 has no modified text: its row shows, without a highlight.
+    workbench.update(cx, |workbench, _| workbench.goto_symbol.highlight = None);
+    reveal(&workbench, diff::Range::new(260, 3, 260, 3), None, true, cx);
+    assert!(list_shows(&workbench, |row| matches!(row, Row::Line { original: Some(259), modified: None }), cx));
+    assert_eq!(highlight(&workbench, cx), None);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// multiDiffEditorWidget.test.ts: 'expands a collapsed file to reveal a range in it'.
+#[gpui::test]
+fn a_reveal_expands_a_collapsed_file(cx: &mut TestAppContext) {
+    let lines = numbered(400);
+    let changed: Vec<String> = lines.iter().enumerate().map(|(index, line)| if index % 3 == 0 { format!("changed {}", index + 1) } else { line.clone() }).collect();
+    let (dir, workbench, cx) = show_file_below_another("multi-diff-reveal-collapsed", (&lines, &changed), true, cx);
+    workbench.update(cx, |workbench, _| workbench.active_multi_diff_mut().unwrap().files[1].collapsed = true);
+    reveal(&workbench, diff::Range::new(301, 1, 301, 1), Some(ZoneSide::Modified), false, cx);
+    assert!(!workbench.read_with(cx, |workbench, _| workbench.editors.active_multi_diff().unwrap().files[1].collapsed));
+    assert!(list_shows(&workbench, |row| matches!(row, Row::Line { modified: Some(300), .. }), cx));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// multiDiffEditorWidget.test.ts: 'reveals a range beyond the right edge by scrolling all files horizontally, and
+/// keeps the editor where the list scrolled it', for the file's own editor.
+#[gpui::test]
+fn a_reveal_beyond_the_right_edge_scrolls_the_editor_sideways_only(cx: &mut TestAppContext) {
+    let lines = numbered(400);
+    let mut original = lines.clone();
+    original[300] = (0..100).map(|index| format!("word{index}")).collect::<Vec<_>>().join(" ");
+    let changed: Vec<String> = lines.iter().enumerate().map(|(index, line)| if index % 3 == 0 { format!("changed {}", index + 1) } else { line.clone() }).collect();
+    let (dir, workbench, cx) = show_file_below_another("multi-diff-reveal-sideways", (&original, &changed), true, cx);
+    let end = original[300].len() + 1;
+    let scroll = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.editors.active_multi_diff().unwrap().files[1].original_editor.as_ref().unwrap().scroll);
+    let before = scroll(cx);
+    reveal(&workbench, diff::Range::new(301, end - 5, 301, end), None, false, cx);
+    let after = scroll(cx);
+    assert!(after.left > 0., "scrolled to {}", after.left);
+    assert_eq!(after.top, before.top, "the list, not the editor, scrolls vertically");
+    assert!(list_shows(&workbench, |row| matches!(row, Row::Line { original: Some(300), .. }), cx));
     std::fs::remove_dir_all(dir).unwrap();
 }
 

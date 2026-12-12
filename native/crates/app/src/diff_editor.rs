@@ -375,7 +375,7 @@ pub fn map_to_other_side(selection: Selection, mappings: &[LineRangeMapping]) ->
 
 /// utils.ts `translatePosition`: the range on the mappings' modified side that 1-based `position` of their original
 /// side lands on.
-fn translate_position(position: diff::Position, mappings: &[LineRangeMapping]) -> (diff::Position, diff::Position) {
+pub(crate) fn translate_position(position: diff::Position, mappings: &[LineRangeMapping]) -> (diff::Position, diff::Position) {
     let at = |line, column| (diff::Position { line, column }, diff::Position { line, column });
     let Some(mapping) = mappings.iter().rfind(|mapping| mapping.original.start <= position.line) else {
         return (position, position);
