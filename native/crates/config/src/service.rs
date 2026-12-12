@@ -114,8 +114,9 @@ impl Settings {
     /// `load` in a profile: its settings, tasks and mcp files.
     pub fn load_with_profile(registry: Registry, user_home: PathBuf, user_files: UserFiles, workspace: Option<Workspace>) -> Settings {
         let defaults = registry.default_model();
+        let default_context_keys = registry.cached_context_keys();
         let has_workspace = workspace.is_some();
-        let configuration = Configuration { defaults, has_workspace, ..Configuration::default() };
+        let configuration = Configuration { defaults, has_workspace, default_context_keys, ..Configuration::default() };
         let mut settings = Settings { registry, configuration, user_home, user_files, workspace, stamps: Vec::new(), trusted: true, policy_values: PolicyValues::new(), provider_folders: HashMap::new() };
         settings.configuration.application = settings.load_application();
         settings.configuration.local_user = settings.load_user();
@@ -132,8 +133,10 @@ impl Settings {
     /// `onDefaultConfigurationChanged` after extensions were added or removed: the defaults of the new registry.
     pub fn set_registry(&mut self, registry: Registry) -> Change {
         let defaults = registry.default_model();
+        let default_context_keys = registry.cached_context_keys();
         let change = compare(Some(&self.configuration.defaults), Some(&defaults));
         self.configuration.defaults = defaults;
+        self.configuration.default_context_keys = default_context_keys;
         self.configuration.layers_changed();
         self.registry = registry;
         let policy = policy_model(&self.registry, &self.policy_values);
