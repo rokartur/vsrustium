@@ -31,6 +31,33 @@ fn svg_path(outline: &[OutlineCorner]) -> String {
     commands.join(" ")
 }
 
+/// The open SVG path upstream's `getConnectorPath` returns.
+fn connector_svg(code: &[Rect], anchor: Point, direction: ConnectorDirection, corner_radius: f32) -> Option<String> {
+    connector_path(code, anchor, direction, corner_radius).map(|path| svg_path(&path).trim_end_matches(" Z").to_owned())
+}
+
+#[test]
+fn connector_routes_with_right_angles_that_enter_the_widget_in_the_anchor_direction() {
+    let code = [rect(100., 50., 200., 20.)];
+    let (horizontal, vertical) = (ConnectorDirection::Horizontal, ConnectorDirection::Vertical);
+    assert_eq!(connector_svg(&code, point(400., 300.), horizontal, 0.).as_deref(), Some("M 250 120 L 384 120 L 384 300 L 400 300"));
+    assert_eq!(connector_svg(&code, point(400., 110.), horizontal, 4.).as_deref(), Some("M 250 110 L 400 110"));
+    assert_eq!(connector_svg(&code, point(300., 200.), vertical, 0.).as_deref(), Some("M 250 120 L 250 160 L 300 160 L 300 200"));
+    assert_eq!(connector_svg(&code, point(120., 160.), vertical, 4.).as_deref(), Some("M 120 120 L 120 160"));
+    assert_eq!(connector_svg(&code, point(100., 110.), horizontal, 4.), None);
+}
+
+#[test]
+fn connector_rounds_both_bends_without_moving_the_endpoints() {
+    let code = [rect(100., 50., 200., 20.)];
+    let (horizontal, vertical) = (ConnectorDirection::Horizontal, ConnectorDirection::Vertical);
+    assert_eq!(connector_svg(&code, point(400., 300.), horizontal, 4.).as_deref(), Some("M 250 120 L 380 120 Q 384 120 384 124 L 384 296 Q 384 300 388 300 L 400 300"));
+    assert_eq!(connector_svg(&code, point(10., 40.), horizontal, 4.).as_deref(), Some("M 50 100 L 30 100 Q 26 100 26 96 L 26 44 Q 26 40 22 40 L 10 40"));
+    assert_eq!(connector_svg(&code, point(300., 200.), vertical, 4.).as_deref(), Some("M 250 120 L 250 156 Q 250 160 254 160 L 296 160 Q 300 160 300 164 L 300 200"));
+    // The radius fits short segments.
+    assert_eq!(connector_svg(&code, point(254., 124.), horizontal, 4.).as_deref(), Some("M 250 120 L 251 120 Q 252 120 252 121 L 252 123 Q 252 124 253 124 L 254 124"));
+}
+
 #[test]
 fn connector_connects_the_closest_point_of_the_code_to_the_anchor() {
     let code = [rect(100., 50., 200., 20.)];

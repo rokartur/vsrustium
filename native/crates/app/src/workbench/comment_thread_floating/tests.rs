@@ -262,6 +262,24 @@ fn docked(workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext) -> (b
     }).expect("a floating widget")
 }
 
+/// commentThreadFloatingWidget.test.ts (#350534): a floating thread with comments and no label is titled
+/// "Discussion", and its head has 4px above and below its row.
+#[gpui::test]
+fn a_floating_thread_without_a_label_is_titled_discussion(cx: &mut TestAppContext) {
+    let text: String = (1..=60).map(|line| format!("line {line}\n")).collect();
+    let (workbench, cx, _, dir) = open(cx, "comment-thread-floating-title", &text);
+    show_thread_on_line_20(&workbench, &exthost::scan::file_uri(&dir.join("a.txt")), "Looks good", cx);
+
+    let (floating_title, zone_title, line_height) = workbench.read_with(cx, |workbench, _| {
+        let thread = workbench.comment_thread(1, 7).unwrap();
+        (comment_thread_label(thread, true), comment_thread_label(thread, false), workbench.editors.viewport.line_height)
+    });
+    assert_eq!((floating_title.as_str(), zone_title.as_str()), ("Discussion", ""));
+    let head = cx.debug_bounds("comment-thread-floating-head").unwrap();
+    assert_eq!(head.size.height, px((line_height * 1.2).ceil() + 8.));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// In an editor too narrow to leave 20 columns of code beside a widget, the widget docks right below its code, in a
 /// view zone that moves the lines below it down, as wide as the code area; only its height changes, kept apart from
 /// its floating size, and it floats again once the editor is wide enough (#349490).
@@ -385,7 +403,7 @@ fn a_long_floating_comment_shows_in_full_with_a_toggle_that_collapses_it(cx: &mu
     cx.run_until_parked();
     assert!(!collapsed(cx));
 
-    workbench.update(cx, |workbench, _| drop(workbench.comments.floating.collapsed_bodies.insert((1, 7, 1))));
+    workbench.update(cx, |workbench, _| assert!(workbench.comments.floating.collapsed_bodies.insert((1, 7, 1))));
     let comment = json!({ "uniqueIdInThread": 1, "body": "Now a short comment", "userName": "Ann" });
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.handle_comments_request("$updateCommentThread", &[json!(1), json!(7), json!("t"), resource.clone(), json!({ "comments": [comment] })], window, cx)));
     cx.run_until_parked();

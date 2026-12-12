@@ -4,18 +4,18 @@
 //! resized from its edges, put back by a double click on its title, and a line ties it to the outlined code.
 //! Coordinates: x from the left of the code area (`contentLeft`), y from the editor's top or the document's top.
 
-use gpui::{AnyElement, Bounds, BoxShadow, ContentMask, Context, CursorStyle, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, Rgba, ScrollHandle, ScrollEvent, Window, canvas, div, point, prelude::*, px, rgba, size};
+use gpui::{AnyElement, BoxShadow, ContentMask, Context, CursorStyle, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, Rgba, ScrollHandle, ScrollEvent, Window, canvas, div, point, prelude::*, px, rgba};
 use serde_json::Value;
 
 use super::Workbench;
 use super::comment_node::{REACTIONS_ROW, comment_text};
 use super::comment_thread_floating_layout::{
-    BesideLines, ChosenSize, ContentHeights, ContentWidths, EDGE_MARGIN, Layout, MIN_HEIGHT, Obstacle, OutlineCorner, PlacementRequest, Point, Rect, Size, SizeModel, SizeRange, Span, centered_top, clamp, connector_points,
+    BesideLines, ChosenSize, ConnectorDirection, ContentHeights, ContentWidths, EDGE_MARGIN, Layout, MIN_HEIGHT, Obstacle, OutlineCorner, PlacementRequest, Point, Rect, Size, SizeModel, SizeRange, Span, centered_top, clamp, connector_path,
     default_floating_widget_width, floating_widget_placement, is_in_the_way_of, placement_beside_lines, rects_intersect, reveal_scroll_top, rows_outline, should_dock_floating_widgets, view_zone_offset,
     width_beside_code,
 };
 use super::list_scroll::ListId;
-use super::comment_thread_widget::{BODY_LINE, COMMENT_CHROME, EDIT_FORM, Place, REPLY_EDITOR_FORM, ThreadWidget, additional_actions, floating_additional_actions_height};
+use super::comment_thread_widget::{BODY_LINE, COMMENT_CHROME, EDIT_FORM, Place, REPLY_EDITOR_FORM, ThreadWidget, additional_actions, comment_thread_label, floating_additional_actions_height};
 use super::peek_view::UI_FONT;
 use crate::editor::injected_text::InjectionOwner;
 use crate::editor::{OpenEditor, Position, Scroll, VERTICAL_SCROLLBAR_WIDTH, Viewport, column_x};
@@ -37,14 +37,17 @@ const CONNECTOR_GUTTER_BLEED: f32 = OUTLINE_PADDING + 2.;
 const SASH_SIZE: f32 = 4.;
 /// commentsController.ts `_floatingWidgetLayouts`, an `LRUCache` of 500.
 const LAYOUT_CACHE_SIZE: usize = 500;
-/// commentReply.ts: the "Reply..." button's 1px border and 12px padding each side, and review.css's 12px margins of a
+/// commentReply.ts: the "Reply..." button's 1px border and review.css's 6px padding each side, and the 12px margins of a
 /// floating widget's `.comment-form-container`.
-const REPLY_BUTTON_CHROME: f32 = 2. + 24.;
+const REPLY_BUTTON_CHROME: f32 = 2. + 12.;
 const FORM_MARGINS: f32 = 24.;
 /// The reply button's form: 8px above, the 32px button, 12px below.
 const REPLY_BUTTON_FORM: f32 = 8. + 32. + 12.;
-/// The head's 12px title margin, 12px actions padding and each 22px action with its 4px margin.
-const HEAD_CHROME: f32 = 12. + 12.;
+/// The head's 12px title margin, the 16px title icon with its 8px margin, 4px actions padding and each 22px action
+/// with its 4px margin (review.css 1.150.0).
+const HEAD_CHROME: f32 = 12. + 16. + 8. + 4.;
+/// review.css 1.150.0: the head's 4px padding above and below its row.
+const HEAD_PADDING: f32 = 4.;
 const HEAD_ACTION: f32 = 22. + 4.;
 /// `.review-comment`: 12px padding each side.
 const COMMENT_CHROME_WIDTH: f32 = 12. + 12.;
@@ -179,6 +182,51 @@ struct CommentSize {
     chrome: f32,
     lines: Vec<f32>,
     collapsed: bool,
+}
+
+/// `_getConnectorAnchor`: where the connector meets the widget, in the viewport. Docked, or above or below the code,
+/// it enters the nearer top or bottom edge just inside the rounded corner; beside the code, the nearer side edge level
+/// with the middle of the head.
+fn connector_anchor(code_lines: &[Rect], floating: &Floating, top: f32, head_middle: f32) -> (Point, ConnectorDirection) {
+    let (left, width, height) = (floating.left, floating.width, floating.height);
+    if floating.docked {
+        let last_left = code_lines.last().map_or(left, |line| line.left);
+        let x = clamp(last_left + CORNER_RADIUS, left + CORNER_RADIUS, left + width - CORNER_RADIUS);
+        return (Point { x, y: top }, ConnectorDirection::Vertical);
+    }
+    if let (Some(first), Some(last)) = (code_lines.first(), code_lines.last()) {
+        let code_left = code_lines.iter().map(|line| line.left).fold(f32::INFINITY, f32::min);
+        let code_right = code_lines.iter().map(|line| line.left + line.width).fold(f32::NEG_INFINITY, f32::max);
+        let code_bottom = last.top + last.height;
+        let beside_code = left >= code_right || left + width <= code_left;
+        if !beside_code && (top >= code_bottom || top + height <= first.top) {
+            let y = if top >= code_bottom { top } else { top + height };
+            return (Point { x: left + CORNER_RADIUS, y }, ConnectorDirection::Vertical);
+        }
+        if left + width <= code_left {
+            return (Point { x: left + width, y: top + head_middle }, ConnectorDirection::Horizontal);
+        }
+    }
+    (Point { x: left, y: top + head_middle }, ConnectorDirection::Horizontal)
+}
+
+/// Adds an outline's or a connector's corners to a path: a line to each, around the rounded ones.
+fn trace_corners(path: &mut PathBuilder, corners: &[OutlineCorner], at: impl Fn(Point) -> gpui::Point<gpui::Pixels>) {
+    for (i, corner) in corners.iter().enumerate() {
+        let (start, end) = match *corner {
+            OutlineCorner::Sharp(p) => (p, None),
+            OutlineCorner::Rounded { start, corner, end } => (start, Some((corner, end))),
+        };
+        if i == 0 { path.move_to(at(start)) } else { path.line_to(at(start)) }
+        if let Some((corner, end)) = end {
+            path.curve_to(at(end), at(corner));
+        }
+    }
+}
+
+/// The head: its row, a line and a fifth of the editor's, between its padding.
+fn floating_head_height(line_height: f32) -> f32 {
+    (line_height * 1.2).ceil() + 2. * HEAD_PADDING
 }
 
 impl CommentSize {
@@ -944,13 +992,12 @@ impl Workbench {
 
         let title_actions = menu_actions(&self.menus, MenuId::CommentThreadTitle, &context).into_iter().filter(|action| matches!(action, MenuAction::Command { enabled: true, .. })).count();
         let head_minimum = HEAD_CHROME + (title_actions + 1) as f32 * HEAD_ACTION;
-        let label = thread.label.clone().unwrap_or_else(|| if thread.comments.is_empty() { "Start discussion".into() } else { String::new() });
-        let head_natural = head_minimum + ui(&label, gpui::FontWeight::NORMAL);
+        let head_natural = head_minimum + ui(&comment_thread_label(thread, true), gpui::FontWeight::SEMIBOLD);
         let reply_minimum = match (can_reply, replying) {
             (false, _) => 0.,
             (true, false) => {
                 let prompt = if thread.comments.is_empty() { "Type a new comment" } else { "Reply..." };
-                FORM_MARGINS + ui_text_width(prompt, "Menlo", gpui::FontWeight::MEDIUM, window) + REPLY_BUTTON_CHROME
+                FORM_MARGINS + ui(prompt, gpui::FontWeight::NORMAL) + REPLY_BUTTON_CHROME
             }
             (true, true) => {
                 let buttons = menu_actions(&self.menus, MenuId::CommentThreadActions, &context).into_iter().filter_map(|action| match action {
@@ -1001,7 +1048,7 @@ impl Workbench {
             }
         }
         let frame = 2. * STROKE;
-        let head = (self.editors.viewport.line_height * 1.2).ceil();
+        let head = floating_head_height(self.editors.viewport.line_height);
         let form = match (can_reply, reply) {
             (false, _) => 0.,
             (true, None) => REPLY_BUTTON_FORM,
@@ -1096,7 +1143,7 @@ impl Workbench {
         }
         let Some(layout) = floating.layout else { return };
         let (top, left) = (floating.top, floating.left);
-        let head_height = (line_height * 1.2).ceil();
+        let head_height = floating_head_height(line_height);
         let start = (f32::from(event.position.x), f32::from(event.position.y));
         self.comments.floating.gesture = Some(Gesture { key, start, kind: GestureKind::Drag { layout, top, left, head_height } });
         cx.notify();
@@ -1244,51 +1291,36 @@ impl Workbench {
         let rows: Vec<Rect> = code_lines.iter().map(|line| Rect { top: line.top, left: line.left - OUTLINE_PADDING - origin_x, width: line.width + 2. * OUTLINE_PADDING, height: line.height }).collect();
         let outline = rows_outline(&rows, OUTLINE_CORNER_RADIUS);
         let top = floating.top - host.scroll.top;
-        let anchor = match floating.docked {
-            // On the top edge, straight below the start of the code's last line.
-            true => {
-                let last_left = code_lines.last().map_or(floating.left, |line| line.left);
-                let x = clamp(last_left + CORNER_RADIUS, floating.left + CORNER_RADIUS, floating.left + floating.width - CORNER_RADIUS);
-                Point { x: x - origin_x, y: top }
-            }
+        let (anchor, direction) = connector_anchor(&code_lines, floating, top, floating_head_height(viewport.line_height) / 2. + STROKE);
+        let line = connector_path(&rows, Point { x: anchor.x - origin_x, ..anchor }, direction, OUTLINE_CORNER_RADIUS);
+        // review.css 1.150.0 (#350534): focusBorder while focus is in the widget, the state color at half opacity at rest,
+        // at full opacity in a high contrast theme.
+        let stroke = match self.focus_in_floating_widget(widget, window) {
+            true => self.color("focusBorder"),
+            false if self.theme.kind.is_high_contrast() => self.comment_thread_state_color(thread),
             false => {
-                let corner_inset = CORNER_RADIUS * (1. - std::f32::consts::FRAC_1_SQRT_2);
-                Point { x: floating.left + corner_inset - origin_x, y: top + corner_inset }
+                let color = self.comment_thread_state_color(thread);
+                Rgba { a: color.a * 0.5, ..color }
             }
         };
-        let line = connector_points(&rows, anchor);
-        let active = self.theme.kind.is_high_contrast() || self.focus_in_floating_widget(widget, window);
-        let color = self.comment_thread_state_color(thread);
-        let (stroke, fill) = if active { (color, color) } else { (Rgba { a: color.a * 0.5, ..color }, Rgba { a: color.a * 0.5, ..color }) };
         let element = canvas(
             |_, _, _| (),
             move |bounds, _, window, _| {
                 let at = |p: Point| point(bounds.origin.x + px(p.x), bounds.origin.y + px(p.y));
                 window.with_content_mask(Some(ContentMask { bounds }), |window| {
                     let mut path = PathBuilder::stroke(px(STROKE));
-                    for (i, corner) in outline.iter().enumerate() {
-                        let (start, end) = match *corner {
-                            OutlineCorner::Sharp(p) => (p, None),
-                            OutlineCorner::Rounded { start, corner, end } => (start, Some((corner, end))),
-                        };
-                        if i == 0 { path.move_to(at(start)) } else { path.line_to(at(start)) }
-                        if let Some((corner, end)) = end {
-                            path.curve_to(at(end), at(corner));
-                        }
-                    }
+                    trace_corners(&mut path, &outline, at);
                     path.close();
                     if let Ok(path) = path.build() {
                         window.paint_path(path, stroke);
                     }
-                    let Some((from, to)) = line else { return };
-                    let mut connector = PathBuilder::stroke(px(STROKE));
-                    connector.move_to(at(from));
-                    connector.line_to(at(to));
+                    let Some(line) = &line else { return };
+                    // review.css `stroke-dasharray: 4 3`.
+                    let mut connector = PathBuilder::stroke(px(STROKE)).dash_array(&[px(4.), px(3.)]);
+                    trace_corners(&mut connector, line, at);
                     if let Ok(connector) = connector.build() {
                         window.paint_path(connector, stroke);
                     }
-                    let anchor = Bounds { origin: at(Point { x: from.x - 2., y: from.y - 2. }), size: size(px(4.), px(4.)) };
-                    window.paint_quad(gpui::fill(anchor, fill).corner_radii(px(2.)));
                 });
             },
         )
@@ -1312,7 +1344,7 @@ impl Workbench {
         let thread = self.comment_thread(widget.controller, widget.thread)?;
         let key = (widget.controller, widget.thread, widget.model_id);
         let state_color = self.comment_thread_state_color(thread);
-        let head_height = (self.editors.viewport.line_height * 1.2).ceil();
+        let head_row = (self.editors.viewport.line_height * 1.2).ceil();
         let dragging = self.comments.floating.gesture.as_ref().is_some_and(|gesture| gesture.key == key && matches!(gesture.kind, GestureKind::Drag { .. }));
         let head = div()
             .id("comment-thread-floating-head")
@@ -1324,7 +1356,8 @@ impl Workbench {
             .cursor(if floating.docked { CursorStyle::Arrow } else if dragging { CursorStyle::ClosedHand } else { CursorStyle::OpenHand })
             .on_mouse_down(MouseButton::Left, cx.listener(move |workbench, event: &MouseDownEvent, _, cx| workbench.start_floating_drag(key, event, cx)))
             // review.css 1.148.0: the title bar sits on the widget's background.
-            .child(self.comment_thread_head(widget, thread, head_height, None, true, window, cx));
+            .py(px(HEAD_PADDING))
+            .child(self.comment_thread_head(widget, thread, head_row, None, true, window, cx));
         let comments = div()
             .id("comment-thread-floating-comments")
             .size_full()
@@ -1352,10 +1385,11 @@ impl Workbench {
             .flex()
             .flex_col()
             .border(px(STROKE))
-            // review.css 1.148.0: quiet at rest, the thread's state color while focus is in the widget.
-            .border_color(if self.focus_in_floating_widget(widget, window) { state_color } else { self.theme.color("editorWidget.border").unwrap_or(state_color) })
+            // review.css 1.150.0: quiet at rest, focusBorder while focus is in the widget.
+            .border_color(if self.focus_in_floating_widget(widget, window) { self.color("focusBorder") } else { self.theme.color("editorWidget.border").unwrap_or(state_color) })
             .rounded(px(CORNER_RADIUS))
-            .bg(self.color("peekViewResult.background"))
+            // frostedGlass.css 1.150.0 (#350534): the glass under the frame, which stays sharp above it.
+            .child(self.frosted_glass("peekViewResult.background", CORNER_RADIUS))
             // style.css `--vscode-shadow-lg`.
             .shadow(vec![BoxShadow { color: rgba(0x00000024).into(), offset: point(px(0.), px(0.)), blur_radius: px(12.), spread_radius: px(0.), inset: false }])
             .cursor(if dragging { CursorStyle::ClosedHand } else { CursorStyle::Arrow })

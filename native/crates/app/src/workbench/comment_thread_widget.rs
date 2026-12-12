@@ -538,11 +538,7 @@ impl Workbench {
     /// Collapse (Delete for a thread without comments; a floating widget's `collapseAction` is Close), on
     /// `state_color` at 10% when given.
     pub(super) fn comment_thread_head(&self, widget: &ThreadWidget, thread: &Thread, height: f32, state_color: Option<Rgba>, floating: bool, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let label = match (&thread.label, thread.comments.is_empty()) {
-            (Some(label), _) => label.clone(),
-            (None, true) => "Start discussion".to_owned(),
-            (None, false) => String::new(),
-        };
+        let label = comment_thread_label(thread, floating);
         let icon_color = self.foreground_or("icon.foreground");
         let (controller, thread_handle) = (widget.controller, widget.thread);
         let context = self.comment_thread_context(controller, thread, window);
@@ -583,10 +579,23 @@ impl Workbench {
                 cx.stop_propagation();
                 workbench.show_comment_thread_title_context_menu(controller, thread_handle, event.position, window, cx);
             }))
-            // review.css: a floating widget's title is 12px in, in descriptionForeground, its actions 12px from the end.
-            .child(div().ml(px(if floating { 12. } else { 20. })).flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().when(floating, |title| title.text_color(self.foreground_or("descriptionForeground"))).child(label))
+            .child(match floating {
+                // review.css 1.150.0 (#350534): a floating widget's title is 12px in after the comment icon, in the
+                // heading3 size and semibold, its actions 4px from the end.
+                true => div()
+                    .ml(px(12.))
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .text_color(self.foreground_or("foreground"))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(self.icon("review-comment-thread", 16., 16., self.foreground_or("descriptionForeground")).flex_none().mr(px(8.)))
+                    .child(div().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(label)),
+                false => div().ml(px(20.)).flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(label),
+            })
             // The actions take their own clicks: a floating widget's title drags from everywhere else.
-            .child(div().flex_none().flex().items_center().pr(px(if floating { 12. } else { 2. })).children(actions).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()))
+            .child(div().flex_none().flex().items_center().pr(px(if floating { 4. } else { 2. })).children(actions).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()))
             .into_any_element()
     }
 
@@ -672,12 +681,12 @@ impl Workbench {
                 .border_color(outline)
                 // review.css draws an outline outside the 32px button.
                 .when(floating, |button| button.rounded(px(4.)).h(px(34.)).m(px(-1.)))
-                .px(px(12.))
                 .flex()
                 .items_center()
-                .font_family("Menlo")
+                // review.css 1.150.0: a floating widget's button is in the widget's font, 6px in.
+                .when(floating, |button| button.px(px(6.)).font_weight(gpui::FontWeight::NORMAL))
                 // review.css asks 600; the reference draws Menlo, which has no semibold, at its regular weight.
-                .font_weight(if floating { gpui::FontWeight::NORMAL } else { gpui::FontWeight::MEDIUM })
+                .when(!floating, |button| button.px(px(12.)).font_family("Menlo").font_weight(gpui::FontWeight::MEDIUM))
                 .whitespace_nowrap()
                 .bg(self.color("editorCommentsWidget.replyInputBackground"))
                 .text_color(color)
@@ -935,6 +944,17 @@ fn arrow_position(range: &Value) -> Position {
     let end_line = number("endLineNumber");
     let column = if end_line == number("startLineNumber") { (number("startColumn") + number("endColumn") + 1) / 2 } else { 1 };
     Position::new(end_line.max(1) - 1, column - 1)
+}
+
+/// commentThreadHeader.ts `createThreadLabel`: the thread's label, else "Start discussion" for a thread without
+/// comments, else a floating widget's `defaultTitle`.
+pub(super) fn comment_thread_label(thread: &Thread, floating: bool) -> String {
+    match thread.label.as_deref() {
+        Some(label) if !label.is_empty() => label.to_owned(),
+        _ if thread.comments.is_empty() => "Start discussion".to_owned(),
+        _ if floating => "Discussion".to_owned(),
+        _ => String::new(),
+    }
 }
 
 /// `CommentFormActions.setActions` with `maxActions` 4 and dropdowns, and `_enableDisableMenu`: the commands and

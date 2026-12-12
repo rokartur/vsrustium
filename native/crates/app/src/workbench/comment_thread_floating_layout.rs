@@ -6,6 +6,8 @@ mod tests;
 
 /// Room kept between an automatically placed widget and the edges of the editor or other widgets.
 pub(super) const EDGE_MARGIN: f32 = 8.;
+/// How far from a widget beside the code the connector turns toward it.
+const CONNECTOR_BEND_INSET: f32 = 2. * EDGE_MARGIN;
 /// Room kept between the commented code and a widget that is placed next to it.
 const CODE_GAP: f32 = 24.;
 pub(super) const MIN_WIDTH: f32 = 240.;
@@ -92,6 +94,30 @@ pub(super) fn connector_points(code_lines: &[Rect], anchor: Point) -> Option<(Po
     from.map(|from| (from, anchor))
 }
 
+/// `IConnectorAnchor.direction`: the connector enters a widget through a side edge, or through its top or bottom edge.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum ConnectorDirection {
+    Horizontal,
+    Vertical,
+}
+
+/// `getConnectorPath` as its corners: the rounded, right-angled connector from the outline point closest to `anchor`,
+/// turning close to a widget beside the code or halfway to one above or below it. None when the anchor is inside.
+pub(super) fn connector_path(code_lines: &[Rect], anchor: Point, direction: ConnectorDirection, corner_radius: f32) -> Option<Vec<OutlineCorner>> {
+    let (from, to) = connector_points(code_lines, anchor)?;
+    let corners = if from.x == to.x || from.y == to.y {
+        vec![from, to]
+    } else if direction == ConnectorDirection::Horizontal {
+        // The long run of the connector is beside the widget rather than over the code.
+        let middle_x = (to.x - (to.x - from.x).signum() * CONNECTOR_BEND_INSET.min((to.x - from.x).abs() / 2.)).round();
+        vec![from, Point { x: middle_x, y: from.y }, Point { x: middle_x, y: to.y }, to]
+    } else {
+        let middle_y = (from.y + (to.y - from.y) / 2.).round();
+        vec![from, Point { x: from.x, y: middle_y }, Point { x: to.x, y: middle_y }, to]
+    };
+    Some(rounded_path(&corners, corner_radius, false))
+}
+
 fn round_coordinate(value: f32) -> f32 {
     (value * 100.).round() / 100.
 }
@@ -135,12 +161,18 @@ pub(super) fn rows_outline(rows: &[Rect], corner_radius: f32) -> Vec<OutlineCorn
         }
     }
 
+    rounded_path(&corners, corner_radius, true)
+}
+
+/// `getRoundedPath`: the corners rounded, except the two ends of an open path.
+fn rounded_path(corners: &[Point], corner_radius: f32, closed: bool) -> Vec<OutlineCorner> {
     let mut outline = Vec::new();
     for i in 0..corners.len() {
         let previous = corners[(i + corners.len() - 1) % corners.len()];
         let current = corners[i];
         let next = corners[(i + 1) % corners.len()];
-        let radius = corner_radius.min((current.x - previous.x).hypot(current.y - previous.y) / 2.).min((next.x - current.x).hypot(next.y - current.y) / 2.);
+        let is_end = !closed && (i == 0 || i == corners.len() - 1);
+        let radius = if is_end { 0. } else { corner_radius.min((current.x - previous.x).hypot(current.y - previous.y) / 2.).min((next.x - current.x).hypot(next.y - current.y) / 2.) };
         if radius <= 0. {
             outline.push(OutlineCorner::Sharp(current));
             continue;

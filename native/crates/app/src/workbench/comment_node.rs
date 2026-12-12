@@ -119,15 +119,26 @@ impl Workbench {
             true => (None, reactions),
             false => (reactions, None),
         };
+        let editing = comment["uniqueIdInThread"].as_u64().is_some_and(|id| self.comment_form(widget.controller, widget.thread, Some(id)).is_some());
+        // commentNode.ts `setFocus`: the comment the arrows moved to has the focus outline.
+        let focused = self.comments.focused_thread == Some((widget.controller, widget.thread, Some(index))) && self.comments.thread_focus.is_focused(window);
+        let group = gpui::SharedString::from(format!("comment-node-{}-{}-{index}", widget.controller, widget.thread));
+        // review.css 1.150.0 (#350534): a floating comment's actions show while the pointer or the focus is in it.
+        let hidden_actions = floating && !focused && !editing;
+        let actions = div()
+            .flex_1()
+            .flex()
+            .justify_end()
+            .children(picker)
+            .child(self.comment_title_actions(widget, thread, comment, window, cx))
+            .when(hidden_actions, |actions| actions.invisible().group_hover(group.clone(), |actions| actions.visible()));
         let header = div()
             .h(px(22.))
             .flex()
             .items_center()
             .child(div().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().font_weight(author_weight).child(comment["userName"].as_str().unwrap_or_default().to_owned()))
             .children(comment["label"].as_str().map(|label| div().mx(px(5.)).px(px(2.)).italic().child(label.to_owned())))
-            .children(picker.map(|picker| div().flex_1().flex().justify_end().child(picker)))
-            .child(self.comment_title_actions(widget, thread, comment, window, cx));
-        let editing = comment["uniqueIdInThread"].as_u64().is_some_and(|id| self.comment_form(widget.controller, widget.thread, Some(id)).is_some());
+            .child(actions);
         let body = match (&comment["body"], editing) {
             (_, true) => self.comment_edit_form(widget, thread, comment, window, cx),
             (Value::String(text), false) => div().whitespace_normal().child(text.clone()).into_any_element(),
@@ -149,8 +160,6 @@ impl Workbench {
         // The edit container replaces the body and its 4px padding.
         let body = div().when(!editing, |body| body.pt(px(4.))).line_height(px(BODY_LINE)).child(body);
         let details = div().when(!floating, |details| details.pl(px(20.))).flex_1().min_w_0().overflow_hidden().child(header).child(body);
-        // commentNode.ts `setFocus`: the comment the arrows moved to has the focus outline.
-        let focused = self.comments.focused_thread == Some((widget.controller, widget.thread, Some(index))) && self.comments.thread_focus.is_focused(window);
         let context = self.comment_context(widget.controller, thread, comment, window);
         let args = Self::comment_node_args(widget.controller, widget.thread, comment);
         div()
@@ -170,7 +179,9 @@ impl Workbench {
             .pr(px(if floating { 12. } else { 16. }))
             .flex()
             .child(details.children(reactions))
-            .when(focused, |node| node.child(self.focus_outline()))
+            .when(focused && !floating, |node| node.child(self.focus_outline()))
+            // review.css 1.150.0: a floating comment's corners are rounded, its focus outline 4px inside it.
+            .when(floating, |node| node.group(group).rounded(px(6.)).when(focused, |node| node.child(div().absolute().top(px(4.)).left(px(4.)).right(px(4.)).bottom(px(4.)).rounded(px(6.)).border_1().border_color(self.color("focusBorder")))))
             .into_any_element()
     }
 
