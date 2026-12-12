@@ -30,8 +30,6 @@ const DIFF_OVERVIEW_WIDTH: f32 = 30.;
 const ONE_OVERVIEW_WIDTH: f32 = 15.;
 /// diffEditorOptions.ts `renderSideBySideInlineBreakpoint`.
 const INLINE_BREAKPOINT: f32 = 900.;
-/// diffEditorSash.ts `MINIMUM_EDITOR_WIDTH`.
-const MINIMUM_EDITOR_WIDTH: f32 = 100.;
 
 /// The Remove Limit action of the stopped-early prompt (an inline action upstream).
 const REMOVE_DIFF_LIMIT: &str = "_diffEditor.removeComputationLimit";
@@ -165,7 +163,8 @@ impl Workbench {
                         workbench.try_open_document(uri, &Value::Null, &Value::Null, false, cx)?;
                     }
                 }
-                if let Some(view_type) = workbench.custom_diff_editor_for(&sides.1) {
+                let custom = workbench.custom_diff_editor_for(&sides.1).filter(|view_type| !workbench.exceeds_max_file_size(view_type, &[(&sides.0.scheme, &sides.0.path), (&sides.1.scheme, &sides.1.path)]));
+                if let Some(view_type) = custom {
                     return Ok(workbench.open_custom_editor(view_type, modified, Some((sides.0, label)), options, window, cx));
                 }
                 workbench.show_diff_editor(sides.0, sides.1, label, None, &options, window, cx);
@@ -363,8 +362,8 @@ impl Workbench {
         let widget = div()
             .id("diff-whitespace-hint")
             .absolute()
-            .right(px(2. * crate::editor::VERTICAL_SCROLLBAR_WIDTH + minimap_width))
-            .bottom(px(2. * crate::editor::HORIZONTAL_SCROLLBAR_HEIGHT))
+            .right(px(2. * self.editors.viewport.vertical_scrollbar_width + minimap_width))
+            .bottom(px(2. * self.editors.viewport.horizontal_scrollbar_height))
             .px(px(11.))
             .py(px(6.))
             .rounded(px(2.))
@@ -612,8 +611,7 @@ impl Workbench {
     /// (diffEditorWidget.ts), less the gutter taken from the original editor.
     fn diff_original_pane_width(&self, input: &DiffInput) -> f32 {
         let width = self.editors.diff_part_width.get() - if input.embedded { 0. } else { DIFF_OVERVIEW_WIDTH };
-        let sash_left = (width / 2.).floor().clamp(MINIMUM_EDITOR_WIDTH.min(width / 2.), (width - MINIMUM_EDITOR_WIDTH).max(width / 2.));
-        sash_left - self.diff_gutter_width(input)
+        crate::diff_editor::sash_left(None, width) - self.diff_gutter_width(input)
     }
 
     /// The diff side editor without the focus, for its floating comment widgets: the original side by side
@@ -934,15 +932,20 @@ impl Workbench {
             _ => None,
         };
         let slider = self.theme.color("scrollbarSlider.background");
+        let (workbench, group) = (cx.entity(), self.editors.id);
         div()
             .id("diff-overview")
+            .debug_selector(|| "diff-overview".into())
             .relative()
             .when_some(background, |ruler, background| ruler.bg(background))
             .on_scroll(cx.listener(|workbench, event: &ScrollEvent, window, cx| workbench.editor_wheel(event, window, cx)))
             .child(
                 canvas(
-                    |_, _, _| (),
-                    move |bounds, _, window, _| {
+                    // edgeScrollbar.ts: at the window's edge the ruler hands the modified editor's scrollbar a press.
+                    |bounds, window, _| crate::workbench::edge_scrollbar::at_window_edge(bounds, window).then(|| window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal)),
+                    move |bounds, probe, window, cx| {
+                        let edge = probe.map(|probe| (bounds, probe, scrollbar));
+                        workbench.update(cx, |workbench, _| workbench.note_edge_track(crate::workbench::edge_scrollbar::EdgeTarget::DiffOverview(group), edge));
                         let height = f32::from(bounds.size.height);
                         for (left, top, bottom, color) in &zones {
                             let (top, bottom) = (top / scroll_height * height, (bottom / scroll_height * height).max(top / scroll_height * height + 2.));

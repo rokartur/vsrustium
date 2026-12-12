@@ -98,6 +98,9 @@ pub struct TaskService {
     /// debugTaskRunner.ts `inactivePromise` by task id: told `false` when the task goes inactive, `true` when its
     /// process ends without an exit code; dropped when it ends with one.
     inactive_waiters: HashMap<String, Vec<oneshot::Sender<bool>>>,
+    /// mainThreadTask.ts `_requestedExecutions`: the executions `$executeTask` asked for whose run has not settled, by
+    /// task id; true once `$terminateTask` asked to end one before it was active.
+    requested: HashMap<String, bool>,
 }
 
 /// `ITerminalData`: the `presentation.group` the terminal was created for and the `waitOnExit` of its last task.
@@ -268,16 +271,22 @@ impl Workbench {
                     let id = value["id"].as_str().unwrap_or_default().to_owned();
                     let task_type = value["type"].as_str().map(str::to_owned);
                     let fetched = self.fetch_tasks(task_type, cx);
+                    // Tracked before the task is found, since a termination can arrive meanwhile.
+                    if execute {
+                        self.tasks.requested.insert(id.clone(), false);
+                    }
                     let (reply, receiver) = oneshot::channel();
                     cx.spawn_in(window, async move |workbench, cx| {
                         let tasks = fetched.await.unwrap_or_default();
                         let Some(task) = tasks.into_iter().find(|task| task.id == id) else {
+                            let _ = workbench.update(cx, |workbench, _| workbench.tasks.requested.remove(&id));
                             let _ = reply.send(Err(crate::commands::error_value("Task not found")));
                             return;
                         };
                         let _ = reply.send(Ok(json!({ "id": id, "task": task.to_dto() })));
-                        if execute {
-                            let _ = workbench.update_in(cx, |workbench, window, cx| drop(workbench.run_task(task, window, cx)));
+                        if execute && let Ok(ran) = workbench.update_in(cx, |workbench, window, cx| workbench.run_task(task, window, cx)) {
+                            let _ = ran.await;
+                            let _ = workbench.update(cx, |workbench, _| workbench.tasks.requested.remove(&id));
                         }
                     })
                     .detach();
@@ -287,7 +296,14 @@ impl Workbench {
                 let result = json!({ "id": task.id, "task": task.to_dto() });
                 self.tasks.known.insert(task.id.clone(), task.clone());
                 if execute {
-                    drop(self.run_task(task, window, cx));
+                    let id = task.id.clone();
+                    self.tasks.requested.insert(id.clone(), false);
+                    let ran = self.run_task(task, window, cx);
+                    cx.spawn(async move |workbench, cx| {
+                        let _ = ran.await;
+                        let _ = workbench.update(cx, |workbench, _| workbench.tasks.requested.remove(&id));
+                    })
+                    .detach();
                 }
                 Outcome::Ready(Ok(result))
             }
@@ -301,7 +317,14 @@ impl Workbench {
             "$terminateTask" => {
                 let id = arg(0).as_str().unwrap_or_default().to_owned();
                 let Some(terminal) = self.tasks.active.iter().find(|active| active.task.id == id).map(|active| active.terminal) else {
-                    return Outcome::error("Task to terminate not found");
+                    // A task that has not started yet stops as soon as its terminal is attached.
+                    return match self.tasks.requested.get_mut(&id) {
+                        Some(terminate) => {
+                            *terminate = true;
+                            Outcome::done()
+                        }
+                        None => Outcome::error("Task to terminate not found"),
+                    };
                 };
                 self.kill_terminal(terminal, window, cx);
                 Outcome::done()
@@ -617,6 +640,11 @@ impl Workbench {
             instance.add_status(TerminalStatus { id: TASK_STATUS, severity: STATUS_INFO, icon: None, tooltip: None });
         }
         self.task_status_active(terminal, has_collector);
+        // terminalTaskSystem.ts `_attachTerminal`: a termination requested before the terminal was attached.
+        let id = &self.tasks.active.last().expect("pushed above").task.id;
+        if self.tasks.requested.get(id) == Some(&true) {
+            self.kill_terminal(terminal, window, cx);
+        }
     }
 
     /// `_handleInstancePolicy`: the task's terminal shows, then the newest or oldest instance restarts, nothing
@@ -1073,6 +1101,42 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(text.0, "Tasks");
         assert!(text.1.starts_with("Error: there is no registered task type 'missing'."), "{}", text.1);
+    }
+
+    /// terminalTaskSystem.test.ts `stops a task whose terminate was requested before its terminal was attached` with
+    /// mainThreadTask.ts `_requestedExecutions`: a `$terminateTask` that arrives while the task is looked up stops it
+    /// once it starts.
+    #[gpui::test]
+    fn a_task_terminated_before_it_started_stops_when_it_starts(cx: &mut gpui::TestAppContext) {
+        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let theme = crate::theme::load_theme(&[exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+        let (sender, host) = std::sync::mpsc::channel();
+        let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(sender), cx));
+        let request = |method: &str, args: Vec<Value>| exthost::session::ForwardedRequest { req: 1, proxy: "MainThreadTask", method: method.into(), args };
+        let terminated = workbench.update_in(cx, |workbench, window, cx| {
+            workbench.tasks.matchers = crate::tasks::problem_matcher::Registry::new(&[]);
+            workbench.tasks.providers.push((1, "gulp".into()));
+            drop(workbench.handle_task_request(request("$executeTask", vec![json!({ "id": "gulp-build", "workspaceFolder": {}, "type": "gulp" })]), window, cx));
+            match workbench.handle_task_request(request("$terminateTask", vec![json!("gulp-build")]), window, cx) {
+                Outcome::Ready(result) => result,
+                Outcome::Pending(_) => panic!("answered at once"),
+            }
+        });
+        assert_eq!(terminated, Ok(Value::Null));
+        let dto = json!({ "_id": "gulp-build", "name": "build", "definition": { "type": "gulp", "task": "build" }, "source": { "label": "gulp" }, "execution": { "customExecution": "customExecution" }, "problemMatchers": [] });
+        let mut started = false;
+        for _ in 0..4 {
+            cx.run_until_parked();
+            for message in host.try_iter() {
+                match message.method {
+                    "$provideTasks" => drop(message.reply.unwrap().send(Ok(json!({ "tasks": [dto.clone()] })))),
+                    "$onDidStartTask" => started = true,
+                    _ => {}
+                }
+            }
+        }
+        assert!(started, "the task started");
+        assert!(workbench.read_with(cx, |workbench, _| workbench.running_tasks().is_empty() && workbench.tasks.requested.is_empty()));
     }
 
     /// terminalTaskSystem.ts `_executeCommand` resolves the matchers' `${workspaceFolder}` (`_collectMatcherVariables`)

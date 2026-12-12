@@ -116,6 +116,9 @@ pub(super) const RENDER_WHITESPACE: EditorOption<&str> = EditorOption { key: "ed
 pub(super) const ROUNDED_SELECTION: EditorOption<bool> = EditorOption { key: "editor.roundedSelection", validate: |value| boolean(value, true) };
 pub(super) const SCROLL_BEYOND_LAST_LINE: EditorOption<bool> = EditorOption { key: "editor.scrollBeyondLastLine", validate: |value| boolean(value, true) };
 pub(super) const SCROLL_ON_MIDDLE_CLICK: EditorOption<bool> = EditorOption { key: "editor.scrollOnMiddleClick", validate: |value| boolean(value, false) };
+/// `EditorScrollbar.validate`: clamped to 0 to 1000.
+pub(super) const SCROLLBAR_HORIZONTAL_SCROLLBAR_SIZE: EditorOption<usize> = EditorOption { key: "editor.scrollbar.horizontalScrollbarSize", validate: |value| clamped_int(value, 12, 0, 1000) };
+pub(super) const SCROLLBAR_VERTICAL_SCROLLBAR_SIZE: EditorOption<usize> = EditorOption { key: "editor.scrollbar.verticalScrollbarSize", validate: |value| clamped_int(value, 14, 0, 1000) };
 pub(super) const SELECTED_TEXT_MATCH_MODE: EditorOption<&str> = EditorOption { key: "editor.selectedTextMatchMode", validate: |value| string_set(value, "findOptions", &["findOptions", "caseSensitive", "caseInsensitive"]) };
 pub(super) const SELECTION_HIGHLIGHT: EditorOption<bool> = EditorOption { key: "editor.selectionHighlight", validate: |value| boolean(value, true) };
 pub(super) const SELECTION_HIGHLIGHT_MAX_LENGTH: EditorOption<usize> = EditorOption { key: "editor.selectionHighlightMaxLength", validate: |value| clamped_int(value, 200, 0, MAX_SAFE_SMALL_INTEGER) };

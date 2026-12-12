@@ -39,6 +39,10 @@ pub fn dispatch_page_keystroke(window: &mut gpui::Window, keystroke: gpui::Keyst
 }
 
 /// common/webview.ts `webviewRootResourceAuthority`.
+/// contextkeys.ts `IsEditContextSupportedContext`: whether pages have `EditContext`. WebView2 is Chromium, which has it
+/// since 121; WebKit (WKWebView, WebKitGTK) has none and gets `edit_context.js` in its extension frames.
+pub const EDIT_CONTEXT_SUPPORTED: bool = true;
+
 const RESOURCE_AUTHORITY: &str = "vscode-resource.vscode-cdn.net";
 /// The host page's site; index.html only checks that the hostname starts with the parent origin hash.
 const HOST_SITE: &str = "vscode-webview.vscode-cdn.net";
@@ -627,8 +631,10 @@ const SIZES: [(&str, &str); 49] = [
 /// Runs before index.html's own script, which captures `window.parent.postMessage` (the top window here) to post
 /// `webview-ready` with its port. The port's messages then reach the native handler as JSON.
 /// Extension messages travel as extHostWebviewMessaging.ts serializes them: JSON text with
-/// `$$vscode_array_buffer_reference$$` objects, the ArrayBuffers beside it as base64.
-const BRIDGE_SCRIPT: &str = r#"(() => {
+/// `$$vscode_array_buffer_reference$$` objects, the ArrayBuffers beside it as base64. `edit_context.js` adds the
+/// EditContext WebKit lacks to the extension frames.
+const BRIDGE_SCRIPT: &str = concat!(
+    r#"(() => {
   const native = window.webkit.messageHandlers.vscodeWebviewHost;
   const viewTypes = [, Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array, Int32Array, Uint32Array, Float32Array, Float64Array, BigInt64Array, BigUint64Array];
   const toBase64 = buffer => {
@@ -692,7 +698,10 @@ const BRIDGE_SCRIPT: &str = r#"(() => {
       port.postMessage({ channel, args: data }, data.transfer);
     },
   };
-})();"#;
+})();
+"#,
+    include_str!("webview/edit_context.js")
+);
 
 /// `Webview::save_selection` in the host page: the content frame (index.html's `active-frame`, same origin) keeps a
 /// copy of its selection while a `contenteditable` has the focus.

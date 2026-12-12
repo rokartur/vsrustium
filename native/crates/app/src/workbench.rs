@@ -23,6 +23,7 @@ pub(crate) mod auxiliary_windows;
 mod history_actions;
 mod configuration_resolver;
 mod context_menu;
+mod appearance_customization;
 pub mod custom_editors;
 mod call_stack_menu;
 mod variable_menu;
@@ -129,6 +130,7 @@ mod text_selection;
 mod empty_view;
 mod layout;
 mod list_scroll;
+mod edge_scrollbar;
 mod search_list;
 mod tree_guides;
 mod local_history_actions;
@@ -150,6 +152,7 @@ mod model_events;
 pub mod logs_actions;
 pub mod interactive;
 mod kernel_picker;
+pub(crate) mod named_layouts;
 mod notebook_editor;
 mod notebook_variables;
 mod repl_notebook;
@@ -188,6 +191,7 @@ mod terminal_initial_hint;
 mod terminal_quick_fix;
 mod terminal_resize_overlay;
 mod output_compound;
+mod terminal_scrollbar;
 mod terminal_sticky_scroll;
 mod task_configure;
 pub mod task_matcher_prompt;
@@ -298,7 +302,7 @@ mod workspace_trust_view;
 mod workspace_watcher;
 
 use std::cell::Cell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::ops::Range;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -308,7 +312,7 @@ use config::service::Settings;
 use config::workspace::Workspace;
 use storage::Storage;
 
-use gpui::{ClickEvent, Context, Div, DragMoveEvent, ExternalPaths, FocusHandle, FontFeatures, FontWeight, MouseButton, MouseDownEvent, Rgba, Stateful, Task, Window, div, prelude::*, px, rgb, svg, transparent_black};
+use gpui::{ClickEvent, Context, Div, DragMoveEvent, ExternalPaths, FocusHandle, FontFeatures, FontWeight, MouseButton, MouseDownEvent, Rgba, Stateful, Task, Window, canvas, div, point, prelude::*, px, rgb, svg, transparent_black};
 use serde_json::Value;
 
 use crate::commands::Commands;
@@ -424,6 +428,7 @@ pub struct Workbench {
     /// The status bar message and the task that hides it.
     status_message: Option<(String, Task<()>)>,
     scrollbars: editor_view::Scrollbars,
+    edge_scrollbars: edge_scrollbar::EdgeScrollbars,
     fold_controls: editor_view::FoldControls,
     sticky_scroll: editor_view::sticky_scroll_view::StickyScroll,
     empty_editor_hint: empty_editor_hint::EmptyEditorHint,
@@ -494,8 +499,9 @@ pub struct Workbench {
     /// localHistoryCommands.ts `itemSelectedForCompare`: the timeline item of Select for Compare.
     local_history_selected_for_compare: Option<Value>,
     pub(crate) urls: url_handler::Urls,
-    /// fileService.ts `hasProvider`: the schemes extensions registered file system providers for.
-    pub(crate) file_system_providers: HashSet<String>,
+    /// fileService.ts `hasProvider`: the schemes extensions registered file system providers for, each with whether
+    /// it has the `Readonly` capability.
+    pub(crate) file_system_providers: HashMap<String, bool>,
     pub editor_focus: FocusHandle,
     /// multiDiffEditorFileList.ts: the multi diff editor's changed files list.
     multi_diff_file_list_focus: FocusHandle,
@@ -597,9 +603,12 @@ pub struct Workbench {
     pub(crate) workspace_storage: Arc<Mutex<Storage>>,
     pub(crate) user_data_profiles: user_data_profile::UserDataProfiles,
     icon_select: icon_select_box::IconSelect,
+    /// The terminal Appearance item or panel the context menu shows.
+    appearance: Option<appearance_customization::Appearance>,
     part_grid: part_grid::PartGrid,
     part_views: HashMap<part_view::CachedPart, gpui::Entity<part_view::PartView>>,
     zen_mode: zen_mode::ZenMode,
+    named_layouts: named_layouts::NamedLayouts,
     activities: activity::Activities,
     editor_progress: editor_progress::EditorProgress,
     centered_layout: centered_layout::CenteredLayout,
@@ -668,6 +677,9 @@ impl Render for Workbench {
         self.update_multi_diff_editor();
         self.append_multi_diff_layout_logs();
         self.lay_out_floating_comment_widgets(window);
+        if std::mem::take(&mut self.comments.floating.dock_zones_changed) {
+            part_view::redraw_after_frame(window, cx);
+        }
         self.follow_symbol_navigation();
         self.follow_definition_link(cx);
         self.refresh_selection_highlights(window);
@@ -682,6 +694,7 @@ impl Render for Workbench {
         self.update_multi_diff_symbols(cx);
         self.update_quick_diff(cx);
         self.follow_active_editor_repository();
+        self.auto_reveal_scm_resource();
         self.update_timeline(cx);
         self.update_scm_graph(cx);
         self.update_extension_editor_webviews(window, cx);
@@ -735,7 +748,7 @@ impl Render for Workbench {
         let overlays_here = self.auxiliary_windows.active().is_none();
         let quick_input = if overlays_here { self.quick_input_widget(window, cx) } else { None };
         let notifications = self.notifications_widget(viewport, window, cx);
-        let context_menu = if overlays_here { self.context_menu_widget(cx) } else { None };
+        let context_menu = if overlays_here { self.context_menu_widget(window, cx) } else { None };
         let action_widget = if overlays_here { self.action_widget(window, cx) } else { None };
         let hover = if overlays_here { self.hover_widget(window, cx) } else { None };
         let dialog = if overlays_here { self.custom_dialog_widget(window, cx) } else { None };
@@ -862,6 +875,7 @@ impl Workbench {
             tasks: Default::default(),
             status_message: None,
             scrollbars: Default::default(),
+            edge_scrollbars: Default::default(),
             fold_controls: Default::default(),
             sticky_scroll: editor_view::sticky_scroll_view::StickyScroll::new(cx),
             empty_editor_hint: empty_editor_hint::EmptyEditorHint::default(),
@@ -922,7 +936,7 @@ impl Workbench {
             local_history_labels: HashMap::new(),
             local_history_selected_for_compare: None,
             urls: url_handler::Urls::default(),
-            file_system_providers: HashSet::new(),
+            file_system_providers: HashMap::new(),
             editor_focus: cx.focus_handle().tab_stop(true),
             multi_diff_file_list_focus: cx.focus_handle(),
             editor_tab_focus: cx.focus_handle().tab_stop(true),
@@ -993,9 +1007,11 @@ impl Workbench {
             workspace_storage: Arc::new(Mutex::new(Storage::in_memory())),
             user_data_profiles: Default::default(),
             icon_select: Default::default(),
+            appearance: None,
             part_grid: part_grid::PartGrid::default(),
             part_views: HashMap::new(),
             zen_mode: Default::default(),
+            named_layouts: Default::default(),
             activities: Default::default(),
             editor_progress: Default::default(),
             centered_layout: Default::default(),
@@ -1089,6 +1105,7 @@ impl Workbench {
         workbench.register_layout_actions();
         workbench.register_customize_layout_commands();
         workbench.register_zen_mode_actions();
+        workbench.register_named_layouts_actions();
         workbench.register_centered_layout_actions();
         workbench.register_editor_group_actions();
         workbench.register_editor_quick_access_commands();
@@ -1220,6 +1237,7 @@ impl Workbench {
             workbench.persist_terminal_state();
             workbench.store_editor_resolver_cache();
             workbench.store_active_side_bar_container();
+            workbench.save_named_layout_on_shutdown();
             async {}
         })
         .detach();
@@ -1230,6 +1248,7 @@ impl Workbench {
             workbench.store_editor_view_states();
             workbench.store_editor_resolver_cache();
             workbench.store_active_side_bar_container();
+            workbench.save_named_layout_on_shutdown();
         })
         .detach();
         workbench.native_title_bar = workbench.setting("window.titleBarStyle") == "native";
@@ -1380,12 +1399,28 @@ impl Workbench {
 
     /// No color resolves to transparent, as an unset CSS variable does.
     fn color(&self, key: &str) -> Rgba {
-        self.theme.color(key).unwrap_or(transparent_black().into())
+        self.part_color(key).unwrap_or(transparent_black().into())
+    }
+
+    /// modernUI sidebarColors.css: inside both side bars, the only places the port reads them by key, `modernSideBar`
+    /// colors stand in for `sideBar.background` and `sideBar.foreground`; colors derived from those keep the theme's.
+    fn part_color(&self, key: &str) -> Option<Rgba> {
+        match key {
+            "sideBar.background" => self.theme.modern_side_bar_background().or_else(|| self.theme.color(key)),
+            "sideBar.foreground" => self.theme.color("modernSideBar.foreground").or_else(|| self.theme.color(key)),
+            _ => self.theme.color(key),
+        }
+    }
+
+    /// `var(--vscode-editorHoverWidget-linkForeground, var(--vscode-<fallback>))`: a link's color in hovers, messages
+    /// and parameter hints (hover.css, messageController.css, parameterHints.css).
+    fn hover_link_color(&self, fallback: &str) -> Rgba {
+        self.theme.color("editorHoverWidget.linkForeground").unwrap_or_else(|| self.color(fallback))
     }
 
     /// A foreground key with no color inherits, as CSS `color` does; every part here inherits `foreground`.
     fn foreground_or(&self, key: &str) -> Rgba {
-        self.theme.color(key).unwrap_or(self.color("foreground"))
+        self.part_color(key).unwrap_or(self.color("foreground"))
     }
 
     /// The command center's Go Back and Go Forward (`MenuId.CommandCenter` orders 1 and 2): enabled by their
@@ -1545,12 +1580,17 @@ impl Workbench {
             editor_action_items.push(div().w(px(1.)).h(px(16.)).my(px(3.)).mx(px(4.)).bg(disabled).into_any_element());
         }
         let side_bar_toggle = if self.side_bar_visible() { "layout-sidebar-left" } else { "layout-sidebar-left-off" };
-        let layout_actions = [
+        let mut layout_actions = vec![
             ("layout", "Customize Layout...", "workbench.action.customizeLayout"),
             (side_bar_toggle, "Toggle Primary Side Bar", "workbench.action.toggleSidebarVisibility"),
             (if self.is_part_visible(layout::Part::Panel) { "layout-panel" } else { "layout-panel-off" }, "Toggle Panel", "workbench.action.togglePanel"),
             (if self.is_part_visible(layout::Part::AuxiliaryBar) { "layout-sidebar-right" } else { "layout-sidebar-right-off" }, "Toggle Secondary Side Bar", "workbench.action.toggleAuxiliaryBar"),
         ];
+        // windowActions.ts `DisableWindowAlwaysOnTopAction` (1.150.0, #349285): the main window shows it, order -1, only
+        // while it is on top.
+        if host::is_always_on_top(window) {
+            layout_actions.insert(0, ("pinned", "Turn Off Always on Top", "workbench.action.disableWindowAlwaysOnTop"));
+        }
         // titlebarPart.ts `createActionToolBar`: the editor, layout and global actions are one toolbar, one tab stop.
         let mut actions = Vec::new();
         // titlebarPart.ts: `MenuId.TitleBar`'s `0_leading` group and a separator lead the toolbar, but in a compact window.
@@ -2116,7 +2156,8 @@ impl Workbench {
                         workbench.explorer_import(paths, window, cx);
                     }))
                 })
-                .when(!is_edited, |row| {
+                // The placeholder of a new item has its parent's path: it is never the target of a command (explorerService.ts `getContext`).
+                .when(!is_edited && !row.is_new, |row| {
                     let target = path.clone();
                     row.on_mouse_down(MouseButton::Right, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
                         cx.stop_propagation();
@@ -2252,6 +2293,7 @@ impl Workbench {
             Some(_) => (self.color("statusBar.foreground"), self.color("statusBar.background")),
             None => (self.color("statusBar.noFolderForeground"), self.color("statusBar.noFolderBackground")),
         };
+        let matches_shell = self.status_bar_matches_shell(background, window.is_window_active());
         let duration = std::time::Duration::from_millis(150);
         let (background, moving) = transition::follow(&self.status_bar_background, transition::rgba_values(background), duration, transition::ease_out, !self.is_motion_reduced());
         let background = transition::values_rgba(background);
@@ -2286,7 +2328,9 @@ impl Workbench {
             .flex()
             .justify_between()
             .items_center()
-            .px(px(if self.compact_density() { 8. } else { 12. }))
+            .px(px(self.status_bar_inline_inset()))
+            // floatingPanels.css `.matches-shell-background`: the items center in the bar and the gap above it.
+            .when(matches_shell, |bar| bar.pb(px(4.)))
             .bg(background)
             .text_color(foreground)
             .text_size(px(12.))
@@ -2299,7 +2343,31 @@ impl Workbench {
             })
             .child(self.status_bar_side(left).h(px(height - 4.)))
             .child(self.status_bar_side(right).h(px(height - 4.)))
+            .children(self.status_bar_edge_corners(matches_shell, window).map(|corners| status_bar_edge_corner_masks(corners, background)))
             .when(moving, |bar| bar.child(transition::next_frame()))
+    }
+
+    /// modernUI statusBar.css (#350562, #350674): on macOS, with the activity bar at the top or bottom, the edge items'
+    /// window-facing bottom corners are concentric with the window's: the window radius less its border and the bar's
+    /// insets, `cornerRadius.small` at least.
+    fn status_bar_edge_corners(&self, matches_shell: bool, window: &Window) -> Option<EdgeCorners> {
+        if !cfg!(target_os = "macos") || window.is_fullscreen() || self.compact_activity_bar_location().is_none() {
+            return None;
+        }
+        let border = if self.theme.color("window.activeBorder").is_some() { 1. } else { 0. };
+        let frame = if is_tahoe_or_newer() { 16. } else { 10. } - border;
+        // floatingPanels.css `--modern-ui-statusbar-block-end-inset`: 2px, and half the 4px gap above a bar in the shell's color.
+        let block_end = if matches_shell { 4. } else { 2. };
+        let inline = self.status_bar_inline_inset();
+        Some(EdgeCorners { inline, block_end, radii: (f32::max(4., frame - inline), f32::max(4., frame - block_end)) })
+    }
+
+    /// statusbarPart.ts `isPaintedWithShellBackground`: the bar, made opaque over the shell, is the shell's color; compact
+    /// density has no gap above the bar to merge with.
+    fn status_bar_matches_shell(&self, background: Rgba, active: bool) -> bool {
+        let shell = self.shell_background(active);
+        let bytes = |color: Rgba| [color.r, color.g, color.b].map(|channel| (channel * 255.).round() as u8);
+        !self.compact_density() && bytes(crate::theme::make_opaque(background, shell)) == bytes(shell)
     }
 
     /// The `status.message` entry: multi-chord mode, else the latest status message (notificationsStatus.ts).
@@ -2340,6 +2408,47 @@ impl Workbench {
             .justify_center()
             .child(style(icon.size(px(icon_size))))
     }
+}
+
+/// The elliptical bottom corners of the first and the last status bar item: the bar's color over what lies outside the
+/// quarter ellipse at each bottom corner of the bar's items, which start and end at the bar's insets. gpui's quads round
+/// corners circularly; its paths draw the arc.
+fn status_bar_edge_corner_masks(corners: EdgeCorners, background: Rgba) -> impl IntoElement {
+    let masks = canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            let (rx, ry) = (px(corners.radii.0), px(corners.radii.1));
+            let bottom = bounds.bottom();
+            for (edge, inward) in [(bounds.left(), rx), (bounds.right(), -rx)] {
+                let mut path = gpui::PathBuilder::fill();
+                path.move_to(point(edge, bottom - ry));
+                path.line_to(point(edge, bottom));
+                path.line_to(point(edge + inward, bottom));
+                path.arc_to(point(rx, ry), px(0.), false, inward > px(0.), point(edge, bottom - ry));
+                path.close();
+                if let Ok(path) = path.build() {
+                    window.paint_path(path, background);
+                }
+            }
+        },
+    )
+    .size_full();
+    div()
+        .debug_selector(|| "status-bar-edge-corners".into())
+        .absolute()
+        .top_0()
+        .bottom(px(corners.block_end))
+        .left(px(corners.inline))
+        .right(px(corners.inline))
+        .child(masks)
+}
+
+/// The status bar's edge items' bottom corners: the bar's insets around them and the corners' horizontal and vertical radii.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct EdgeCorners {
+    inline: f32,
+    block_end: f32,
+    radii: (f32, f32),
 }
 
 fn show_command_center_context_menu(workbench: &mut Workbench, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Workbench>) {
@@ -2410,6 +2519,57 @@ mod tests {
         let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../port/fixtures/workspace");
         let host = HostSync::new(std::sync::mpsc::channel().0);
         cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), Some(Workspace::folder(folder)), Languages::new(&[]), crate::default_settings(), host, cx));
+    }
+
+    /// modernUI.contribution.test.ts "uses optional modern side bar colors only while Modern UI is enabled" and "preserves
+    /// separately themed side bar titles, section headers, and sticky scroll" (#350536): inside the side bars the
+    /// modernSideBar colors replace sideBar.background, sideBar.foreground and the card's border; the colors derived
+    /// from sideBar.* keep the theme's.
+    #[gpui::test]
+    fn modern_side_bar_colors_replace_the_side_bar_colors_inside_the_side_bars(cx: &mut TestAppContext) {
+        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Light Modern").unwrap();
+        let host = HostSync::new(std::sync::mpsc::channel().0);
+        let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), host, cx));
+        let read = |colors: serde_json::Value, cx: &mut gpui::VisualTestContext| {
+            workbench.update(cx, |workbench, _| {
+                workbench.theme.set_customizations(&colors, &json!({}));
+                [workbench.color("sideBar.background"), workbench.foreground_or("sideBar.foreground"), workbench.color(workbench.theme.side_bar_card_border()), workbench.foreground_or("sideBarTitle.foreground"), workbench.foreground_or("sideBarSectionHeader.foreground")]
+            })
+        };
+        let theme_colors = read(json!({ "sideBar.background": "#EEEEEE", "sideBar.foreground": "#222222", "surface.border": "#555555" }), cx);
+        assert_eq!(theme_colors, [0xeeeeee, 0x222222, 0x555555, 0x3b3b3b, 0x3b3b3b].map(gpui::rgb));
+        let modern = read(json!({ "sideBar.background": "#EEEEEE", "sideBar.foreground": "#222222", "surface.border": "#555555", "modernSideBar.background": "#123456", "modernSideBar.foreground": "#FFFFFF", "modernSideBar.border": "#345678" }), cx);
+        assert_eq!(modern, [0x123456, 0xffffff, 0x345678, 0x3b3b3b, 0x3b3b3b].map(gpui::rgb));
+    }
+
+    /// modernUI.contribution.test.ts "updates status bar edge corners when the activity bar position changes" (#350674):
+    /// with the activity bar at the top or bottom the edge items' bottom corners are concentric with the window's,
+    /// 12px by 14px on macOS 26; beside it or without it they keep the small radius.
+    #[gpui::test]
+    fn status_bar_edge_corners_follow_the_activity_bar_location(cx: &mut TestAppContext) {
+        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../port/fixtures/workspace");
+        let host = HostSync::new(std::sync::mpsc::channel().0);
+        let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), Some(Workspace::folder(folder)), Languages::new(&[]), crate::default_settings(), host, cx));
+        let user = std::env::temp_dir().join(format!("rscode-{}-{}", crate::test_name(), std::process::id())).join("User");
+        workbench.update(cx, |workbench, _| {
+            workbench.settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), user, None)));
+        });
+        let mut corners = Vec::new();
+        for location in ["top", "default", "hidden", "bottom"] {
+            workbench.update(cx, |workbench, cx| {
+                workbench.update_setting("workbench.activityBar.location", json!(location));
+                cx.notify();
+            });
+            cx.run_until_parked();
+            let radii = workbench.update_in(cx, |workbench, window, _| workbench.status_bar_edge_corners(false, window).map(|corners| corners.radii));
+            corners.push((radii, cx.debug_bounds("status-bar-edge-corners").is_some()));
+        }
+        let frame = if super::is_tahoe_or_newer() { 16. } else { 10. };
+        let concentric = cfg!(target_os = "macos").then_some((frame - 4., frame - 2.));
+        assert_eq!(corners, [(concentric, concentric.is_some()), (None, false), (None, false), (concentric, concentric.is_some())]);
     }
 
     /// A root of another scheme is read through the host thread's providers when the Explorer draws it; with no
@@ -2702,7 +2862,8 @@ mod tests {
             let editor = workbench.editors.active().unwrap();
             (editor.folding.hidden().to_vec(), editor.selection().head)
         });
-        assert_eq!((hidden, head.line, head.column), (vec![75..89, 99..101], 74, 25), "`def merge` and `if __name__` folded, cursor on line 75");
+        // Plaintext folds offSide, as Python: the blank lines after a block stay shown.
+        assert_eq!((hidden, head.line, head.column), (vec![75..87, 99..100], 74, 25), "`def merge` and `if __name__` folded, cursor on line 75");
     }
 
     #[gpui::test]
@@ -2739,6 +2900,38 @@ mod tests {
         assert_eq!(state(cx).0, None, "editor.action.cancelSelectionAnchor");
         cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-k secondary-b down secondary-k secondary-k"));
         assert_eq!(state(cx), (None, vec![Selection { anchor: Position::new(0, 3), head: Position::new(1, 3) }]), "editor.action.selectFromAnchorToCursor");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// anchorSelect.test.ts "Go to Selection Anchor reveals the anchor" (1.150.0, #350427).
+    #[gpui::test]
+    fn go_to_selection_anchor_reveals_the_anchor(cx: &mut TestAppContext) {
+        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+        let theme = load_theme(&[themes], "Dark Modern").unwrap();
+        let dir = std::env::temp_dir().join(format!("code-gpui-anchor-reveal-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("a.txt");
+        std::fs::write(&file, (1..=300).map(|line| format!("line {line}\n")).collect::<String>()).unwrap();
+        let (sender, _receiver) = std::sync::mpsc::channel();
+        let (workbench, cx) = cx.add_window_view(|window, cx| {
+            let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(sender), cx);
+            workbench.open_file(file.clone(), true, window, cx);
+            workbench
+        });
+        cx.run_until_parked();
+        let run = |command: &str, cx: &mut gpui::VisualTestContext| {
+            workbench.update_in(cx, |workbench, window, cx| workbench.execute_command(command, Vec::new(), window, cx));
+            cx.run_until_parked();
+        };
+        let state = |cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| (workbench.editors.active().unwrap().selection().head.line, workbench.editors.active().unwrap().scroll.top));
+        run("editor.action.setSelectionAnchor", cx);
+        run("cursorBottom", cx);
+        assert!(state(cx).1 > 0., "the bottom is scrolled to");
+        run("editor.action.goToSelectionAnchor", cx);
+        cx.executor().advance_clock(std::time::Duration::from_secs(1));
+        cx.run_until_parked();
+        assert_eq!(state(cx), (0, 0.), "the anchor at line 1 is revealed");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

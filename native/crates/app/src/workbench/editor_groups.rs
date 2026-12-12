@@ -122,8 +122,9 @@ pub(super) struct EditorGroups {
     views: HashMap<u32, GroupView>,
     /// Set while another group draws through the active group's code.
     pub(super) drawing_inactive: bool,
-    /// Set while a group of a split draws: its tab strip does not reach the part's top left or top right corner.
-    pub(super) drawing_inner_corners: [bool; 2],
+    /// Set while a group of a split draws: the part's top left, top right, bottom right and bottom left corners its
+    /// tab strip or content does not reach.
+    pub(super) drawing_inner_corners: [bool; 4],
     /// The active group while groups draw swapped in: a side by side editor's secondary group, active, draws inside
     /// its owner's swapped body.
     really_active: Option<u32>,
@@ -380,9 +381,13 @@ impl Workbench {
             workbench.leave_panel_group();
             let active = workbench.editors.id;
             if let Some(grid) = workbench.editor_groups.grid.as_mut() {
-                match grid.is_maximized() {
+                let restored = grid.is_maximized();
+                match restored {
                     true => grid.restore(),
                     false => grid.maximize(active),
+                }
+                if restored && workbench.editor_groups.part == MAIN_PART {
+                    workbench.named_layout_group_restored();
                 }
                 cx.notify();
             }
@@ -800,7 +805,7 @@ impl Workbench {
 
     /// editorPart.ts `applyLayout`: the groups take the new layout in grid order; the editors of groups left
     /// without a place move to the last group.
-    fn apply_editor_layout(&mut self, orientation: Orientation, groups: &[GroupLayout], window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn apply_editor_layout(&mut self, orientation: Orientation, groups: &[GroupLayout], window: &mut Window, cx: &mut Context<Self>) {
         let bounds = self.editor_groups.part_bounds.get();
         let active = self.editors.id;
         let mut grid = self.editor_groups.grid.take().unwrap_or_else(|| EditorGrid::new(active, bounds.size.width, bounds.size.height));
@@ -873,7 +878,7 @@ impl Workbench {
             .when(floating, |card| match self.compact_density() {
                 // editorBorder.css: a compact editor has no left border unless it meets the window's left edge.
                 true => card.border_t_1().border_r_1().border_b_1().when(self.part_at_left_edge(super::layout::Part::Editor), |card| card.border_l_1()).border_color(gpui::transparent_black()),
-                false => card.border_1().rounded(px(8.)).border_color(self.editor_part_border()),
+                false => card.border_1().rounded(px(super::editor_view::EDITOR_CARD_RADIUS)).border_color(self.editor_part_border()),
             })
             .pl(px(left))
             .pr(px(right))
@@ -916,12 +921,13 @@ impl Workbench {
         let active = self.editors.id;
         let mut groups: Vec<Stateful<Div>> = Vec::new();
         for (group, rect) in places {
-            self.editor_groups.drawing_inner_corners = [rect.x > 0. || rect.y > 0., rect.x + rect.width < size.width - 0.5 || rect.y > 0.];
+            let (inner_left, inner_right, inner_bottom) = (rect.x > 0., rect.x + rect.width < size.width - 0.5, rect.y + rect.height < size.height - 0.5);
+            self.editor_groups.drawing_inner_corners = [inner_left || rect.y > 0., inner_right || rect.y > 0., inner_right || inner_bottom, inner_left || inner_bottom];
             let body = match group == active {
                 true => self.editor_group_body(window, cx),
                 false => self.inactive_group_body(group, window, cx),
             };
-            self.editor_groups.drawing_inner_corners = [false; 2];
+            self.editor_groups.drawing_inner_corners = [false; 4];
             // editorgroupview.css: an empty group is dimmed unless it is the part's active one.
             let dimmed = group != active && self.editors.group_tabs(group).0.is_empty();
             let area = div().absolute().left(px(rect.x)).top(px(rect.y)).w(px(rect.width)).h(px(rect.height)).overflow_hidden().flex().flex_col().when(dimmed, |area| area.opacity(0.5)).child(body);

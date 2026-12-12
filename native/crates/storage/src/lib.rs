@@ -49,6 +49,11 @@ impl Storage {
         self.items.iter().map(|(key, value)| (key.as_str(), value))
     }
 
+    /// The items whose keys start with `prefix`, in key order, without walking the others.
+    pub fn items_with_prefix<'a>(&'a self, prefix: &'a str) -> impl Iterator<Item = (&'a str, &'a String)> {
+        self.items.range::<str, _>((std::ops::Bound::Included(prefix), std::ops::Bound::Unbounded)).take_while(move |(key, _)| key.starts_with(prefix)).map(|(key, value)| (key.as_str(), value))
+    }
+
     pub fn set(&mut self, key: &str, value: String) {
         if self.items.get(key) == Some(&value) {
             return;
@@ -68,6 +73,17 @@ impl Storage {
         let Some(connection) = self.connection.as_ref() else { return };
         let result = connection.execute("DELETE FROM ItemTable WHERE key = ?1", params![key]);
         self.check(result, "updateItems()");
+    }
+
+    /// The database file; `None` for a storage in memory.
+    pub fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
+    }
+
+    /// The cache takes a value that another window's `Storage` of the same file already wrote (storage.ts
+    /// `onDidChangeValue` of another window).
+    pub fn take_written(&mut self, key: &str, value: String) {
+        self.items.insert(key.to_owned(), value);
     }
 
     /// Rereads the cache from the file, which another process may have written.

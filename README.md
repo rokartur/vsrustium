@@ -48,14 +48,14 @@ Release builds of all three with default settings, the same built-in extensions 
 ## Coverage
 
 <!-- coverage:start -->
-**566 of 626 items done (90%).** 438 of the 441 parts of VS Code 1.150.0 the port covers match upstream 1:1. The other 3 work, with open gaps listed below. 57 work items are still open: 57 for the VS Code 1.150.0 uplift. 157 more parts are left out on purpose. A part is one upstream folder: a feature, a service or a built-in extension; a work item is one row of a milestone's work (Linux, Windows, the uplift). Both are counted from the port's ledger, [port/ledger.md](port/ledger.md) and [port/ledger/](port/ledger).
+**632 of 632 items done (100%).** 441 of the 441 parts of VS Code 1.150.0 the port covers match upstream 1:1. 157 more parts are left out on purpose. A part is one upstream folder: a feature, a service or a built-in extension; a work item is one row of a milestone's work (Linux, Windows, the uplift). Both are counted from the port's ledger, [port/ledger.md](port/ledger.md) and [port/ledger/](port/ledger).
 
 ```mermaid
 %%{init: {"theme": "base", "themeVariables": {"pie1": "#2da44e", "pie2": "#d4a72c", "pie3": "#cf222e", "pie4": "#8c959f", "pieStrokeColor": "#ffffff", "pieOuterStrokeColor": "#ffffff", "pieSectionTextColor": "#ffffff", "pieLegendTextColor": "#8c959f", "pieTitleTextColor": "#8c959f"}}}%%
 pie showData
-    "Matches VS Code 1:1" : 438
-    "Works, with open gaps" : 3
-    "Work items still open" : 57
+    "Matches VS Code 1:1" : 441
+    "Works, with open gaps" : 0
+    "Work items still open" : 0
     "Left out on purpose" : 157
 ```
 
@@ -64,9 +64,9 @@ pie showData
 | What | Matches 1:1 | With gaps | Left out | Done |
 |---|---:|---:|---:|---|
 | Platform services: files, configuration, keybindings, windows, updates | 69 | 0 | 43 | `████████████████████` 100% |
-| Workbench features: debug, Git, terminal, search, settings, extensions view | 71 | 2 | 34 | `███████████████████░` 97% |
+| Workbench features: debug, Git, terminal, search, settings, extensions view | 73 | 0 | 34 | `████████████████████` 100% |
 | Workbench services: editors, views, layout, themes, storage | 66 | 0 | 31 | `████████████████████` 100% |
-| Built-in extensions: languages, themes, Git, Markdown, npm | 89 | 1 | 6 | `███████████████████░` 98% |
+| Built-in extensions: languages, themes, Git, Markdown, npm | 90 | 0 | 6 | `████████████████████` 100% |
 | Extension API: the calls extensions make into the editor | 59 | 0 | 31 | `████████████████████` 100% |
 | Editor features: find, folding, suggest, hover, multi-cursor | 57 | 0 | 3 | `████████████████████` 100% |
 | Window parts: title bar, activity bar, side bar, panel, status bar | 12 | 0 | 2 | `████████████████████` 100% |
@@ -75,18 +75,16 @@ pie showData
 | Whole-app checks: look, memory, no telemetry, Open VSX gallery | 5 | 0 | 0 | `████████████████████` 100% |
 | Text editor core: model, view, cursor | 2 | 0 | 2 | `████████████████████` 100% |
 | Port-only features: settings import from VS Code | 1 | 0 | 0 | `████████████████████` 100% |
-| **All** | **438** | **3** | **157** | `███████████████████░` 99% |
+| **All** | **441** | **0** | **157** | `████████████████████` 100% |
 
-"Matches 1:1" means upstream's tests or a named check against VS Code pass. Parts that work with open gaps, by gap count:
-
-`workbench/contrib/webview` 2, `extension/pdf-preview` 1, `workbench/contrib/namedLayouts` 1.
+"Matches 1:1" means upstream's tests or a named check against VS Code pass. No part works with open gaps.
 
 | Milestone work | Done | Open | Progress |
 |---|---:|---:|---|
-| M29 uplift | 9 | 57 | `██░░░░░░░░░░░░░░░░░░` 13% |
 | M23 Linux | 29 | 0 | `████████████████████` 100% |
 | M24 Windows | 36 | 0 | `████████████████████` 100% |
 | M21 uplift | 54 | 0 | `████████████████████` 100% |
+| M29 uplift | 72 | 0 | `████████████████████` 100% |
 
 </details>
 <!-- coverage:end -->
@@ -160,3 +158,6 @@ native/target/release/rscode
 [Apache-2.0](LICENSE.txt): the port by Artur Rok, derived from VS Code by Microsoft, whose MIT notice [NOTICE.txt](NOTICE.txt) keeps. Third-party notices: VS Code's `ThirdPartyNotices.txt` in `upstream/`, which the packaged app ships with the licenses of the packages it adds.
 
 <sub>Not affiliated with Microsoft. Visual Studio Code is a trademark of Microsoft.</sub>
+
+
+Unmerged paths: README.md, native/crates/app/src/workbench/scm_view/tests.rs. Read the resolving-merge-conflicts skill and follow it to the end.

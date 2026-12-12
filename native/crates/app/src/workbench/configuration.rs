@@ -11,6 +11,7 @@ use files::watcher::Watcher;
 use futures::StreamExt;
 use futures::channel::mpsc;
 use gpui::{Context, Window};
+use serde_json::Value;
 
 use crate::editor::{Indentation, guess_indentation};
 use crate::workbench::Workbench;
@@ -207,12 +208,26 @@ impl Workbench {
         self.product_icons = crate::product_icons::settings_product_icons(&self.extensions, &self.settings.lock().unwrap());
     }
 
+    /// mainThreadConfiguration.ts: an extension's write (`main_thread_configuration::write_request`) goes through the
+    /// configuration service, which fires the workbench's listeners and tells the extension host.
+    pub(crate) fn update_configuration(&mut self, request: &Value, cx: &mut Context<Self>) -> Result<(), String> {
+        let before = self.model_creation_options();
+        let change = exthost::main_thread_configuration::write(&mut self.settings.lock().unwrap(), request)?;
+        if !change.keys.is_empty() {
+            self.configuration_changed(&change, before, cx);
+        }
+        Ok(())
+    }
+
     /// `onDidChangeConfiguration` listeners of the workbench for a change already in the settings model.
     pub(super) fn configuration_changed(&mut self, change: &Change, before: Vec<CreationOptions>, cx: &mut Context<Self>) {
         self.host.send_configuration_change(&self.settings.lock().unwrap(), change);
         let theme_keys = ["workbench.colorTheme", "workbench.preferredDarkColorTheme", "workbench.preferredLightColorTheme", "workbench.preferredHighContrastColorTheme", "workbench.preferredHighContrastLightColorTheme", "window.autoDetectColorScheme", "window.autoDetectHighContrast"];
         if theme_keys.iter().any(|key| affects(change, key)) {
             self.restore_color_theme(cx);
+        }
+        if affects(change, super::named_layouts::ENABLED_SETTING) {
+            self.named_layouts_enablement_changed();
         }
         if affects(change, "workbench.iconTheme") {
             self.restore_file_icon_theme();
@@ -226,6 +241,10 @@ impl Workbench {
             // themeService.ts fires `onDidColorThemeChange` for customizations too.
             self.host.send_color_theme(self.theme.kind);
             self.host.send_syntax_highlighting_theme_changed();
+        }
+        // filesConfigurationService.ts `onDidChangeReadonly` on the `files.readonly*` settings.
+        if ["files.readonlyInclude", "files.readonlyExclude", "files.readonlyFromPermissions"].iter().any(|key| affects(change, key)) {
+            self.send_readonly_states();
         }
         // webviewElement.ts restyles on `onDidChangeReducedMotion`.
         if affects(change, "workbench.editor.enablePreview") {
