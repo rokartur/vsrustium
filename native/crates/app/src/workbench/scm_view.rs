@@ -570,12 +570,13 @@ impl Workbench {
         }
     }
 
-    /// activity.ts: the badge of the Source Control view, `scm.countBadge` `all` (default), `focused` or `off`.
+    /// activity.ts: the badge of the Source Control view, `scm.countBadge` `all` (default, every repository, selected
+    /// or not), `focused` or `off`.
     pub(in crate::workbench) fn scm_badge(&self) -> u64 {
         match self.setting("scm.countBadge").as_str().unwrap_or("all") {
             "off" => 0,
             "focused" => self.active_scm_provider().map_or(0, Provider::count),
-            _ => self.visible_scm_providers().into_iter().map(Provider::count).sum(),
+            _ => self.scm.model.providers.iter().map(Provider::count).sum(),
         }
     }
 

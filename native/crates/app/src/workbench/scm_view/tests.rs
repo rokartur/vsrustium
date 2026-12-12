@@ -448,3 +448,17 @@ fn explorer_mode_lists_artifact_groups_and_refreshes_them(cx: &mut TestAppContex
     cx.run_until_parked();
     workbench.read_with(cx, |workbench, _| assert_eq!(tree_rows(workbench), ["0 repo0 +", "1 Branches +", "2 main", "1 Tags +"]));
 }
+
+/// activity.test.ts: `scm.countBadge` `all` sums every repository, not only the selected ones (#350088).
+#[gpui::test]
+fn the_count_badge_all_sums_every_repository(cx: &mut TestAppContext) {
+    let (workbench, _receiver, cx) = workbench_in("scm-count-badge", cx);
+    workbench.update_in(cx, |workbench, window, cx| {
+        for (handle, root) in [(0, "/w/a"), (1, "/w/b")] {
+            drop(workbench.handle_scm_request("$registerSourceControl", &register(handle, root), window, cx));
+            drop(workbench.handle_scm_request("$updateSourceControl", &[json!(handle), json!({ "count": handle + 2 })], window, cx));
+        }
+        workbench.scm.visible = vec![0];
+    });
+    workbench.read_with(cx, |workbench, _| assert_eq!(workbench.scm_badge(), 5));
+}
