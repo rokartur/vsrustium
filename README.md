@@ -46,14 +46,14 @@ Release builds of all three with default settings, the same built-in extensions 
 ## Coverage
 
 <!-- coverage:start -->
-**609 of 630 items done (96%).** 440 of the 441 parts of VS Code 1.150.0 the port covers match upstream 1:1. The other one works, with open gaps listed below. 20 work items are still open: 8 for the VS Code 1.150.0 uplift, 12 for Windows. 157 more parts are left out on purpose. A part is one upstream folder: a feature, a service or a built-in extension; a work item is one row of a milestone's work (Linux, Windows, the uplift). Both are counted from the port's ledger, [port/ledger.md](port/ledger.md) and [port/ledger/](port/ledger).
+**615 of 632 items done (97%).** 440 of the 441 parts of VS Code 1.150.0 the port covers match upstream 1:1. The other one works, with open gaps listed below. 16 work items are still open: 4 for the VS Code 1.150.0 uplift, 12 for Windows. 157 more parts are left out on purpose. A part is one upstream folder: a feature, a service or a built-in extension; a work item is one row of a milestone's work (Linux, Windows, the uplift). Both are counted from the port's ledger, [port/ledger.md](port/ledger.md) and [port/ledger/](port/ledger).
 
 ```mermaid
 %%{init: {"theme": "base", "themeVariables": {"pie1": "#2da44e", "pie2": "#d4a72c", "pie3": "#cf222e", "pie4": "#8c959f", "pieStrokeColor": "#ffffff", "pieOuterStrokeColor": "#ffffff", "pieSectionTextColor": "#ffffff", "pieLegendTextColor": "#8c959f", "pieTitleTextColor": "#8c959f"}}}%%
 pie showData
     "Matches VS Code 1:1" : 440
     "Works, with open gaps" : 1
-    "Work items still open" : 20
+    "Work items still open" : 16
     "Left out on purpose" : 157
 ```
 
@@ -77,12 +77,12 @@ pie showData
 
 "Matches 1:1" means upstream's tests or a named check against VS Code pass. Parts that work with open gaps, by gap count:
 
-`workbench/contrib/namedLayouts` 2.
+`workbench/contrib/comments` 2.
 
 | Milestone work | Done | Open | Progress |
 |---|---:|---:|---|
 | M24 Windows | 24 | 12 | `█████████████░░░░░░░` 66% |
-| M29 uplift | 62 | 8 | `█████████████████░░░` 88% |
+| M29 uplift | 68 | 4 | `██████████████████░░` 94% |
 | M23 Linux | 29 | 0 | `████████████████████` 100% |
 | M21 uplift | 54 | 0 | `████████████████████` 100% |
 
