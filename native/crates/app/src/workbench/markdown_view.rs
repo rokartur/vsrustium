@@ -252,6 +252,14 @@ impl Workbench {
         if target.starts_with("file:")
             && let Some(path) = crate::editor_history::file_path(target)
         {
+            // markdownRenderer.ts `openLinkFromMarkdown`: Alt opens the link to the side.
+            if window.modifiers().alt {
+                let options = serde_json::json!({ "position": -2 });
+                if let Err(error) = self.try_show_text_document(&config::uri::Uri::file(&path.to_string_lossy()).to_json(), &options, window, cx) {
+                    self.notify_error(error["message"].as_str().unwrap_or("Unable to open the editor").to_owned());
+                }
+                return;
+            }
             self.open_file(path, true, window, cx);
             return;
         }

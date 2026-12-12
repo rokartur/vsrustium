@@ -117,7 +117,7 @@ impl Workbench {
             _ => Target::Uri(uri),
         };
         let contributed_openers = ContributedOpeners::from_json(&args[2]["allowContributedOpeners"]);
-        let options = OpenOptions { open_external: true, contributed_openers, ..OpenOptions::default() };
+        let options = OpenOptions { open_external: true, contributed_openers, open_to_side: args[2]["openToSide"] == true, ..OpenOptions::default() };
         Outcome::Pending(self.open_link(target, options, window, cx))
     }
 
@@ -726,5 +726,25 @@ mod tests {
         assert_eq!(open("https://example.com", true, None), json!(true), "trusted workspace link");
         // Linux tests have no X window (webview::supported needs the main thread), so the prompt is the custom dialog: Cancel.
         assert_eq!(open("https://example.com", false, Some(3)), json!(false), "the domain prompt refuses in tests");
+    }
+
+    // mainThreadWindow.ts `$openUri` passes `openToSide`; openerService.ts gives the opener `ViewColumn.Beside` (#351415).
+    #[gpui::test]
+    fn an_open_uri_to_the_side_gives_the_contributed_opener_the_column_beside(cx: &mut gpui::TestAppContext) {
+        let app_root = std::path::Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let theme = crate::theme::load_theme(&[exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(sender), cx));
+        let uri = Uri::parse("https://example.com/").unwrap();
+        workbench.update_in(cx, |workbench, window, cx| {
+            drop(workbench.register_uri_opener(&[json!("test.opener"), json!(["https"]), json!({}), json!("Test")]));
+            drop(workbench.api_open_uri(&[uri.to_json(), json!("https://example.com/"), json!({ "allowContributedOpeners": "test.opener", "openToSide": true })], window, cx));
+        });
+        cx.run_until_parked();
+        let activation = receiver.try_iter().find(|message| message.method == "$activateByEvent").unwrap();
+        let _ = activation.reply.unwrap().send(Ok(Value::Null));
+        cx.run_until_parked();
+        let opened = receiver.try_iter().find(|message| message.method == "$openUri").unwrap();
+        assert_eq!(opened.args[1]["viewColumn"], json!(-2));
     }
 }

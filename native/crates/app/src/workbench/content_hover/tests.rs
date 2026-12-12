@@ -757,3 +757,20 @@ fn the_recursive_hover_command_leaves_out_an_exclusive_provider(cx: &mut TestApp
     assert_eq!(asked("_executeHoverProvider_recursive"), [json!(3)]);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// markdownRenderer.ts `openLinkFromMarkdown` with `event.altKey` (#351415): Alt+click on a hover's file link opens
+/// it to the side, a plain click in the active group.
+#[gpui::test]
+fn alt_click_on_a_markdown_file_link_opens_it_to_the_side(cx: &mut TestAppContext) {
+    let (workbench, cx, dir, _) = open(cx, "alt-link");
+    std::fs::write(dir.join("b.txt"), "b\n").unwrap();
+    let link = config::uri::Uri::file(&dir.join("b.txt").to_string_lossy()).to_string(false);
+    let groups = |cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.editors.group_ids_mru().len());
+    workbench.update_in(cx, |workbench, window, cx| workbench.open_markdown_link(&link, window, cx));
+    assert_eq!(groups(cx), 1);
+    cx.simulate_modifiers_change(gpui::Modifiers::alt());
+    workbench.update_in(cx, |workbench, window, cx| workbench.open_markdown_link(&link, window, cx));
+    cx.run_until_parked();
+    assert_eq!(groups(cx), 2);
+    std::fs::remove_dir_all(dir).unwrap();
+}
