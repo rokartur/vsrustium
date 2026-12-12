@@ -441,6 +441,45 @@ impl Workbench {
         }
     }
 
+    /// `onDidRemoveViewContainers`: a part that showed a view container as it went away opened another one or hid,
+    /// which is not a change of the layout: the layout keeps the view container until the user opens another one in
+    /// that part. A view container the user opened since the baseline replaces the layout's at once, as the part no
+    /// longer shows it.
+    pub(super) fn named_layout_view_containers_removed(&mut self, shown: &[(Part, &str)]) {
+        let parts = self.parts_layout_state().filter(|_| !self.zen_mode.active);
+        let (Some(parts), Some(mut baseline)) = (parts, self.named_layouts.baseline.clone()) else { return };
+        if shown.is_empty() {
+            return;
+        }
+        let shown_in = |part: Part| shown.iter().find(|(location, _)| *location == part).map(|(_, id)| *id);
+        let mut shown_parts = LayoutState::new();
+        for (key, part) in PARTS {
+            if let (Some(value), Some(id)) = (baseline.get(key), shown_in(part)) {
+                let mut value = value.clone();
+                value["viewContainerId"] = json!(id);
+                shown_parts.insert(key.into(), value);
+            }
+        }
+        let opened = changes(&shown_parts, &baseline);
+        let active = self.active_layout_id();
+        if !opened.is_empty() && self.named_layouts_enabled() && self.has_stored_layout(&active) {
+            let stored = self.read_layout_state(&active);
+            self.store_layout_state(&active, &with_changes(&stored, &opened, &shown_parts));
+        }
+        for (key, part) in PARTS {
+            let Some(Value::Object(value)) = baseline.get_mut(key).filter(|_| shown_in(part).is_some()) else { continue };
+            // A part that hid keeps its size and position, which the user can have changed.
+            let current = parts.part_json(part);
+            let names: &[&str] = if current["visible"] == true { &["viewContainerId"] } else { &["viewContainerId", "visible", "maximized"] };
+            for name in names {
+                if let Some(current) = current.get(*name) {
+                    value.insert((*name).to_owned(), current.clone());
+                }
+            }
+        }
+        self.named_layouts.baseline = Some(baseline);
+    }
+
     /// `saveActiveLayout`: what the window changed since the baseline into the stored layout. The default layout is
     /// what the window shows: it only drops the editor grid it kept once the editor groups change.
     fn save_active_named_layout(&mut self) {

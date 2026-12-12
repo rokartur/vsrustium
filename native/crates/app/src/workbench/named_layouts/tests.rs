@@ -330,3 +330,146 @@ fn new_layout_checks_the_name_as_typed_and_switch_layout_describes_the_active_la
     assert_eq!((context["activeNamedLayout"].clone(), context["hasNamedLayouts"].clone()), (json!(review), json!(true)));
     assert_eq!(picker, (Some("Select the layout to switch to".to_owned()), vec![("Default".to_owned(), None), ("Debug".to_owned(), None), ("Review".to_owned(), Some("Active".to_owned()))]));
 }
+
+/// The view containers of port/fixtures/extensions/activity-bar-containers' vscode-containers, registered with `on`.
+fn set_containers_extension(window: &Window, on: bool, cx: &mut VisualTestContext) {
+    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../port/fixtures/extensions/activity-bar-containers");
+    let extensions: Vec<_> = on.then(|| exthost::scan::scan_extension(&fixtures.join("vscode-containers"), false).unwrap()).into_iter().collect();
+    window.workbench.update(cx, |workbench, cx| workbench.set_tree_views(&extensions, cx));
+}
+
+fn side_bar(window: &Window, cx: &mut VisualTestContext) -> Option<String> {
+    parts(window, cx).side_bar.view_container
+}
+
+fn show(window: &Window, id: &'static str, cx: &mut VisualTestContext) {
+    window.workbench.update(cx, |workbench, cx| workbench.show_view_container(id, cx));
+}
+
+fn save(window: &Window, cx: &mut VisualTestContext) {
+    assert!(window.workbench.update(cx, |workbench, _| workbench.save_named_layout()));
+}
+
+#[gpui::test]
+fn a_view_container_that_goes_away_while_its_layout_is_active_stays_in_the_layout_until_another_view_container_opens_in_its_part_and_shows_when_the_layout_next_applies(cx: &mut TestAppContext) {
+    let containers = "workbench.view.extension.containersView";
+    let (window, cx) = window("removed-container", &[], cx);
+    set_containers_extension(&window, true, cx);
+    let review = create(&window, "Review", cx);
+    show(&window, containers, cx);
+    save(&window, cx);
+    let layout_side_bar = stored(&window, &review, "sideBar").unwrap();
+
+    set_containers_extension(&window, false, cx);
+    save(&window, cx);
+    let kept = (side_bar(&window, cx), stored(&window, &review, "sideBar").unwrap());
+
+    set_containers_extension(&window, true, cx);
+    assert!(switch(&window, "default", cx));
+    assert!(switch(&window, &review, cx));
+    let shown_again = side_bar(&window, cx);
+
+    set_containers_extension(&window, false, cx);
+    show(&window, "workbench.view.search", cx);
+    save(&window, cx);
+
+    let mut replaced = layout_side_bar.clone();
+    replaced["viewContainerId"] = json!("workbench.view.search");
+    assert_eq!(layout_side_bar["viewContainerId"], json!(containers));
+    assert_eq!(kept, (Some("workbench.view.explorer".to_owned()), layout_side_bar));
+    assert_eq!(shown_again.as_deref(), Some(containers));
+    assert_eq!(stored(&window, &review, "sideBar"), Some(replaced));
+}
+
+#[gpui::test]
+fn a_view_container_that_the_user_opened_and_that_goes_away_before_the_layout_is_saved_replaces_the_view_container_of_the_layout_and_keeps_what_another_window_saved(cx: &mut TestAppContext) {
+    let containers = "workbench.view.extension.containersView";
+    let (window, cx) = window("opened-removed-container", &[], cx);
+    set_containers_extension(&window, true, cx);
+    let review = create(&window, "Review", cx);
+    show(&window, containers, cx);
+    let mut other_window = stored(&window, &review, "sideBar").unwrap();
+    other_window["size"] = json!(400);
+    store_from_other_window(&window, &review, "sideBar", &other_window);
+
+    set_containers_extension(&window, false, cx);
+    save(&window, cx);
+
+    other_window["viewContainerId"] = json!(containers);
+    assert_eq!(stored(&window, &review, "sideBar"), Some(other_window));
+}
+
+fn pinned_ids(value: &Value) -> Vec<(String, bool)> {
+    value.as_array().unwrap().iter().map(|item| (item["id"].as_str().unwrap().to_owned(), item["pinned"] == true)).collect()
+}
+
+#[gpui::test]
+fn a_layout_keeps_the_pinned_view_containers_that_the_window_does_not_have_in_their_place_and_the_bar_adding_a_view_container_that_is_registered_is_not_a_change_of_the_layout(cx: &mut TestAppContext) {
+    let containers = "workbench.view.extension.containersView";
+    let (window, cx) = window("kept-pinned", &[], cx);
+    set_containers_extension(&window, true, cx);
+    let profile = json!([
+        { "id": "workbench.view.explorer", "pinned": true, "visible": true },
+        { "id": containers, "pinned": true, "visible": true },
+        { "id": "workbench.view.search", "pinned": true, "visible": true },
+    ]);
+    window.stores.profile.lock().unwrap().set("workbench.activity.pinnedViewlets2", profile.to_string());
+    let review = create(&window, "Review", cx);
+
+    set_containers_extension(&window, false, cx);
+    window.workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("show.toggleCompositePinned", vec![json!("workbench.view.search")], window, cx)));
+    save(&window, cx);
+    let unpinned = pinned_ids(&stored(&window, &review, "sideBarPinnedViewContainers").unwrap());
+
+    set_containers_extension(&window, true, cx);
+    save(&window, cx);
+    let readded = pinned_ids(&stored(&window, &review, "sideBarPinnedViewContainers").unwrap());
+
+    let first_three: Vec<_> = unpinned.iter().take(3).cloned().collect();
+    let expected = vec![("workbench.view.explorer".to_owned(), true), (containers.to_owned(), true), ("workbench.view.search".to_owned(), false)];
+    assert_eq!(first_three, expected);
+    assert_eq!(readded, unpinned);
+}
+
+#[gpui::test]
+fn a_bar_that_stores_a_registered_view_container_only_after_the_window_learned_of_it_does_not_change_the_layout_either(cx: &mut TestAppContext) {
+    let containers = "workbench.view.extension.containersView";
+    let (window, cx) = window("readded-pinned", &[], cx);
+    set_containers_extension(&window, true, cx);
+    let profile = json!([
+        { "id": "workbench.view.explorer", "pinned": true, "visible": true },
+        { "id": "workbench.view.search", "pinned": true, "visible": true },
+        { "id": containers, "pinned": false, "visible": true },
+    ]);
+    window.stores.profile.lock().unwrap().set("workbench.activity.pinnedViewlets2", profile.to_string());
+    let review = create(&window, "Review", cx);
+    let created = stored(&window, &review, "sideBarPinnedViewContainers").unwrap();
+
+    set_containers_extension(&window, false, cx);
+    set_containers_extension(&window, true, cx);
+    save(&window, cx);
+
+    assert_eq!(stored(&window, &review, "sideBarPinnedViewContainers"), Some(created.clone()));
+    assert!(pinned_ids(&created).contains(&(containers.to_owned(), false)));
+}
+
+#[gpui::test]
+fn a_view_container_that_goes_away_does_not_save_the_pinned_view_containers_of_its_bar_over_those_that_another_window_saved_into_the_layout(cx: &mut TestAppContext) {
+    let containers = "workbench.view.extension.containersView";
+    let (window, cx) = window("removed-pinned", &[], cx);
+    set_containers_extension(&window, true, cx);
+    let profile = json!([
+        { "id": "workbench.view.explorer", "pinned": true, "visible": true },
+        { "id": "workbench.view.search", "pinned": true, "visible": true },
+        { "id": containers, "pinned": true, "visible": true },
+    ]);
+    window.stores.profile.lock().unwrap().set("workbench.activity.pinnedViewlets2", profile.to_string());
+    let review = create(&window, "Review", cx);
+    let other_window = json!([{ "id": "workbench.view.explorer", "pinned": true }, { "id": "workbench.view.search", "pinned": false }, { "id": containers, "pinned": true }]);
+    store_from_other_window(&window, &review, "sideBarPinnedViewContainers", &other_window);
+
+    set_containers_extension(&window, false, cx);
+    window.workbench.update(cx, |workbench, _| workbench.save_named_layout_on_shutdown());
+
+    assert_eq!(stored(&window, &review, "sideBarPinnedViewContainers"), Some(other_window));
+}

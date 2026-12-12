@@ -148,7 +148,7 @@ impl Workbench {
 
     /// viewDescriptorService.ts `onDidChangeViewContainers`' `removed`: each container of `containers`' predecessor that
     /// is not in `containers`, with its location as it goes and whether it is its part's active container.
-    pub(super) fn removed_view_containers(&self, containers: &[ViewContainer]) -> Vec<(Part, bool)> {
+    pub(super) fn removed_view_containers(&self, containers: &[ViewContainer]) -> Vec<(Part, &'static str, bool)> {
         let removed = self.tree_views.containers.iter().filter(|container| containers.iter().all(|other| other.id != container.id));
         removed
             .map(|container| {
@@ -157,7 +157,7 @@ impl Workbench {
                     Part::SideBar => self.side_bar_container() == Some(container.id),
                     _ => self.active_container_in(part) == Some(container.id),
                 };
-                (part, active)
+                (part, container.id, active)
             })
             .collect()
     }
