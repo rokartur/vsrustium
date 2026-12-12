@@ -160,4 +160,4 @@ native/target/release/rscode
 <sub>Not affiliated with Microsoft. Visual Studio Code is a trademark of Microsoft.</sub>
 
 
-Unmerged paths: README.md, native/crates/app/src/workbench/context_menu.rs, native/crates/app/src/workbench/debug_view.rs, native/crates/app/src/workbench/extension_editor.rs, native/crates/app/src/workbench/icon_select_box/tests.rs, native/crates/app/src/workbench/suggest_controller/tests.rs, native/crates/files/src/lib.rs, port/ledger.md, port/ledger/done.md, port/ledger/units/workbench-contrib.md, port/notes.md. Read the resolving-merge-conflicts skill and follow it to the end.
+Unmerged paths: README.md, native/crates/app/src/workbench/scm_view/tests.rs. Read the resolving-merge-conflicts skill and follow it to the end.
