@@ -46,13 +46,13 @@ Release builds of all three with default settings, the same built-in extensions 
 ## Coverage
 
 <!-- coverage:start -->
-**608 of 630 items done (96%).** 439 of the 441 parts of VS Code 1.150.0 the port covers match upstream 1:1. The other 2 work, with open gaps listed below. 20 work items are still open: 8 for the VS Code 1.150.0 uplift, 12 for Windows. 157 more parts are left out on purpose. A part is one upstream folder: a feature, a service or a built-in extension; a work item is one row of a milestone's work (Linux, Windows, the uplift). Both are counted from the port's ledger, [port/ledger.md](port/ledger.md) and [port/ledger/](port/ledger).
+**609 of 630 items done (96%).** 440 of the 441 parts of VS Code 1.150.0 the port covers match upstream 1:1. The other one works, with open gaps listed below. 20 work items are still open: 8 for the VS Code 1.150.0 uplift, 12 for Windows. 157 more parts are left out on purpose. A part is one upstream folder: a feature, a service or a built-in extension; a work item is one row of a milestone's work (Linux, Windows, the uplift). Both are counted from the port's ledger, [port/ledger.md](port/ledger.md) and [port/ledger/](port/ledger).
 
 ```mermaid
 %%{init: {"theme": "base", "themeVariables": {"pie1": "#2da44e", "pie2": "#d4a72c", "pie3": "#cf222e", "pie4": "#8c959f", "pieStrokeColor": "#ffffff", "pieOuterStrokeColor": "#ffffff", "pieSectionTextColor": "#ffffff", "pieLegendTextColor": "#8c959f", "pieTitleTextColor": "#8c959f"}}}%%
 pie showData
-    "Matches VS Code 1:1" : 439
-    "Works, with open gaps" : 2
+    "Matches VS Code 1:1" : 440
+    "Works, with open gaps" : 1
     "Work items still open" : 20
     "Left out on purpose" : 157
 ```
@@ -71,13 +71,13 @@ pie showData
 | Extension host: runs unmodified VS Code extensions | 7 | 0 | 0 | `████████████████████` 100% |
 | Base library | 0 | 0 | 5 | all left out |
 | Whole-app checks: look, memory, no telemetry, Open VSX gallery | 5 | 0 | 0 | `████████████████████` 100% |
-| Text editor core: model, view, cursor | 1 | 1 | 2 | `██████████░░░░░░░░░░` 50% |
+| Text editor core: model, view, cursor | 2 | 0 | 2 | `████████████████████` 100% |
 | Port-only features: settings import from VS Code | 1 | 0 | 0 | `████████████████████` 100% |
-| **All** | **439** | **2** | **157** | `███████████████████░` 99% |
+| **All** | **440** | **1** | **157** | `███████████████████░` 99% |
 
 "Matches 1:1" means upstream's tests or a named check against VS Code pass. Parts that work with open gaps, by gap count:
 
-`workbench/contrib/namedLayouts` 2, `editor/browser` 1.
+`workbench/contrib/namedLayouts` 2.
 
 | Milestone work | Done | Open | Progress |
 |---|---:|---:|---|
