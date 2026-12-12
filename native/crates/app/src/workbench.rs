@@ -2770,6 +2770,38 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// anchorSelect.test.ts "Go to Selection Anchor reveals the anchor" (1.150.0, #350427).
+    #[gpui::test]
+    fn go_to_selection_anchor_reveals_the_anchor(cx: &mut TestAppContext) {
+        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+        let theme = load_theme(&[themes], "Dark Modern").unwrap();
+        let dir = std::env::temp_dir().join(format!("code-gpui-anchor-reveal-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("a.txt");
+        std::fs::write(&file, (1..=300).map(|line| format!("line {line}\n")).collect::<String>()).unwrap();
+        let (sender, _receiver) = std::sync::mpsc::channel();
+        let (workbench, cx) = cx.add_window_view(|window, cx| {
+            let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(sender), cx);
+            workbench.open_file(file.clone(), true, window, cx);
+            workbench
+        });
+        cx.run_until_parked();
+        let run = |command: &str, cx: &mut gpui::VisualTestContext| {
+            workbench.update_in(cx, |workbench, window, cx| workbench.execute_command(command, Vec::new(), window, cx));
+            cx.run_until_parked();
+        };
+        let state = |cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| (workbench.editors.active().unwrap().selection().head.line, workbench.editors.active().unwrap().scroll.top));
+        run("editor.action.setSelectionAnchor", cx);
+        run("cursorBottom", cx);
+        assert!(state(cx).1 > 0., "the bottom is scrolled to");
+        run("editor.action.goToSelectionAnchor", cx);
+        cx.executor().advance_clock(std::time::Duration::from_secs(1));
+        cx.run_until_parked();
+        assert_eq!(state(cx), (0, 0.), "the anchor at line 1 is revealed");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[gpui::test]
     fn dragging_selected_text_moves_it_and_a_key_cancels_the_drag(cx: &mut TestAppContext) {
         use crate::editor::{Position, Selection};

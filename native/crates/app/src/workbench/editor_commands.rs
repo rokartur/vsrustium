@@ -215,16 +215,18 @@ impl Workbench {
             }
             Outcome::done()
         });
-        let anchor_moves: [(&str, fn(&mut OpenEditor)); 2] = [
-            ("editor.action.goToSelectionAnchor", OpenEditor::go_to_selection_anchor),
-            ("editor.action.selectFromAnchorToCursor", OpenEditor::select_from_anchor_to_cursor),
+        // anchorSelect.ts: `setPosition` then `revealPositionInCenterIfOutsideViewport` (1.150.0, #350427), and
+        // `setSelection`, which does not reveal; the host hears of it as an API move.
+        let anchor_moves: [(&str, fn(&mut OpenEditor), bool); 2] = [
+            ("editor.action.goToSelectionAnchor", OpenEditor::go_to_selection_anchor, true),
+            ("editor.action.selectFromAnchorToCursor", OpenEditor::select_from_anchor_to_cursor, false),
         ];
-        for (id, command) in anchor_moves {
-            // `setPosition` and `setSelection` of the API: the host hears of it, the view does not reveal it.
+        for (id, command, reveals) in anchor_moves {
             self.commands.register(id, move |workbench, _, _, cx| {
                 let Some(editor) = workbench.editors.active_mut().filter(|editor| editor.selection_anchor.is_some()) else { return Outcome::done() };
                 command(editor);
-                workbench.cursor_position_changed(Cursor { moved: true, source: "api", reveal: Reveal::Nothing }, cx);
+                let reveal = if reveals { Reveal::CenterIfOutside(editor.selection().head) } else { Reveal::Nothing };
+                workbench.cursor_position_changed(Cursor { moved: true, source: "api", reveal }, cx);
                 cx.notify();
                 Outcome::done()
             });
