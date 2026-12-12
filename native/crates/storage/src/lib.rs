@@ -50,6 +50,11 @@ impl Storage {
         self.items.iter().map(|(key, value)| (key.as_str(), value))
     }
 
+    /// The items whose keys start with `prefix`, in key order, without walking the others.
+    pub fn items_with_prefix<'a>(&'a self, prefix: &'a str) -> impl Iterator<Item = (&'a str, &'a String)> {
+        self.items.range::<str, _>((std::ops::Bound::Included(prefix), std::ops::Bound::Unbounded)).take_while(move |(key, _)| key.starts_with(prefix)).map(|(key, value)| (key.as_str(), value))
+    }
+
     pub fn set(&mut self, key: &str, value: String) {
         if self.items.get(key) == Some(&value) {
             return;

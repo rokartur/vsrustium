@@ -150,6 +150,7 @@ mod model_events;
 pub mod logs_actions;
 pub mod interactive;
 mod kernel_picker;
+pub(crate) mod named_layouts;
 mod notebook_editor;
 mod notebook_variables;
 mod repl_notebook;
@@ -596,6 +597,7 @@ pub struct Workbench {
     part_grid: part_grid::PartGrid,
     part_views: HashMap<part_view::CachedPart, gpui::Entity<part_view::PartView>>,
     zen_mode: zen_mode::ZenMode,
+    named_layouts: named_layouts::NamedLayouts,
     activities: activity::Activities,
     editor_progress: editor_progress::EditorProgress,
     centered_layout: centered_layout::CenteredLayout,
@@ -983,6 +985,7 @@ impl Workbench {
             part_grid: part_grid::PartGrid::default(),
             part_views: HashMap::new(),
             zen_mode: Default::default(),
+            named_layouts: Default::default(),
             activities: Default::default(),
             editor_progress: Default::default(),
             centered_layout: Default::default(),
@@ -1076,6 +1079,7 @@ impl Workbench {
         workbench.register_layout_actions();
         workbench.register_customize_layout_commands();
         workbench.register_zen_mode_actions();
+        workbench.register_named_layouts_actions();
         workbench.register_centered_layout_actions();
         workbench.register_editor_group_actions();
         workbench.register_editor_quick_access_commands();
@@ -1205,6 +1209,7 @@ impl Workbench {
             workbench.persist_terminal_state();
             workbench.store_editor_resolver_cache();
             workbench.store_active_side_bar_container();
+            workbench.save_named_layout_on_shutdown();
             async {}
         })
         .detach();
@@ -1215,6 +1220,7 @@ impl Workbench {
             workbench.store_editor_view_states();
             workbench.store_editor_resolver_cache();
             workbench.store_active_side_bar_container();
+            workbench.save_named_layout_on_shutdown();
         })
         .detach();
         workbench.native_title_bar = workbench.setting("window.titleBarStyle") == "native";

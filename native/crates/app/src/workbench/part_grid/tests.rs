@@ -12,12 +12,12 @@ use crate::languages::Languages;
 use crate::theme::load_theme;
 use crate::workbench::Workbench;
 
-pub(super) struct Stores {
-    pub(super) profile: Arc<Mutex<Storage>>,
-    pub(super) workspace: Arc<Mutex<Storage>>,
+pub(in crate::workbench) struct Stores {
+    pub(in crate::workbench) profile: Arc<Mutex<Storage>>,
+    pub(in crate::workbench) workspace: Arc<Mutex<Storage>>,
 }
 
-pub(super) fn open<'a>(folder: Option<PathBuf>, stores: &Stores, cx: &'a mut TestAppContext) -> (gpui::Entity<Workbench>, &'a mut VisualTestContext) {
+pub(in crate::workbench) fn open<'a>(folder: Option<PathBuf>, stores: &Stores, cx: &'a mut TestAppContext) -> (gpui::Entity<Workbench>, &'a mut VisualTestContext) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
     let (profile, workspace) = (stores.profile.clone(), stores.workspace.clone());
@@ -32,7 +32,7 @@ pub(super) fn open<'a>(folder: Option<PathBuf>, stores: &Stores, cx: &'a mut Tes
     (workbench, cx)
 }
 
-pub(super) fn stores() -> Stores {
+pub(in crate::workbench) fn stores() -> Stores {
     Stores { profile: Arc::new(Mutex::new(Storage::in_memory())), workspace: Arc::new(Mutex::new(Storage::in_memory())) }
 }
 

@@ -130,9 +130,46 @@ impl Workbench {
         self.stored_bar_items(part).into_iter().filter(|item| item["pinned"] == false).filter_map(|item| item["id"].as_str().map(str::to_owned)).collect()
     }
 
+    /// paneCompositeBar.ts `getStoredPinnedViewContainersValue`: the window's own while it has them, else the profile's.
     fn stored_bar_items(&self, part: Part) -> Vec<Value> {
-        let storage = self.profile_storage.lock().unwrap();
-        storage.get(pinned_key(part)).and_then(|stored| serde_json::from_str(stored).ok()).unwrap_or_default()
+        let own = self.workspace_storage.lock().unwrap().get(pinned_key(part)).map(str::to_owned);
+        let stored = own.or_else(|| self.profile_storage.lock().unwrap().get(pinned_key(part)).map(str::to_owned));
+        stored.and_then(|stored| serde_json::from_str(&stored).ok()).unwrap_or_default()
+    }
+
+    /// paneCompositeBar.ts `getPinnedViewContainers`: the bar's view containers in order as `{ id, pinned, order? }`,
+    /// also those not registered in this window.
+    pub(super) fn pinned_view_containers(&self, part: Part) -> Vec<Value> {
+        let mut items = self.stored_bar_items(part);
+        for item in &mut items {
+            let mut pinned = json!({ "id": item["id"], "pinned": item["pinned"] });
+            if item["order"].is_number() {
+                pinned["order"] = item["order"].clone();
+            }
+            *item = pinned;
+        }
+        items
+    }
+
+    /// paneCompositeBar.ts `setWindowPinnedViewContainers`: the window gets its own pinned view containers, kept for its
+    /// workspace, or with `None` shares the profile's again. The stored visibility of each stays.
+    pub(super) fn set_window_pinned_view_containers(&mut self, part: Part, pinned: Option<Vec<Value>>) {
+        let Some(pinned) = pinned else {
+            return self.workspace_storage.lock().unwrap().delete(pinned_key(part));
+        };
+        let stored = self.stored_bar_items(part);
+        let value: Vec<Value> = pinned
+            .iter()
+            .map(|item| {
+                let visible = stored.iter().find(|stored| stored["id"] == item["id"]).is_some_and(|stored| stored["visible"] == true);
+                let mut value = json!({ "id": item["id"], "pinned": item["pinned"], "visible": visible });
+                if item["order"].is_number() {
+                    value["order"] = item["order"].clone();
+                }
+                value
+            })
+            .collect();
+        self.workspace_storage.lock().unwrap().set(pinned_key(part), json!(value).to_string());
     }
 
     /// `CompositeBarModel.items` order: the stored items take the places they hold among `items` in their stored
@@ -152,9 +189,16 @@ impl Workbench {
     }
 
     /// paneCompositeBar.ts `saveCachedViewContainers`: the bar's items in order with their pinned state.
-    fn save_bar_items(&self, part: Part, ids: &[&str], unpinned: &[String]) {
+    /// The window's own pinned view containers stay in the workspace (`setStoredPinnedViewContainersValue`).
+    fn save_bar_items(&mut self, part: Part, ids: &[&str], unpinned: &[String]) {
         let stored: Vec<_> = ids.iter().map(|id| json!({ "id": id, "pinned": !unpinned.iter().any(|other| other == id), "visible": true })).collect();
-        self.profile_storage.lock().unwrap().set(pinned_key(part), json!(stored).to_string());
+        let mut workspace = self.workspace_storage.lock().unwrap();
+        match workspace.get(pinned_key(part)).is_some() {
+            true => workspace.set(pinned_key(part), json!(stored).to_string()),
+            false => self.profile_storage.lock().unwrap().set(pinned_key(part), json!(stored).to_string()),
+        }
+        drop(workspace);
+        self.named_layout_pinned_view_containers_changed();
     }
 
     /// compositeBar.ts `CompositeDragAndDrop.drop` of a composite on `part`'s bar, onto `target` (an item and whether
@@ -191,7 +235,7 @@ impl Workbench {
     }
 
     /// `getTargetIndex`: `id` goes into `part`'s stored bar order before or after `target`.
-    pub(super) fn place_bar_item(&self, part: Part, id: &'static str, target: &'static str, before: bool) {
+    pub(super) fn place_bar_item(&mut self, part: Part, id: &'static str, target: &'static str, before: bool) {
         let mut ids: Vec<_> = self.bar_items(part).into_iter().map(|(item, _)| item).filter(|item| *item != id).collect();
         let index = ids.iter().position(|item| *item == target).map_or(ids.len(), |index| index + usize::from(!before));
         ids.insert(index, id);

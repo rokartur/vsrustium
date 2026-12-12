@@ -222,6 +222,9 @@ impl Workbench {
         if theme_keys.iter().any(|key| affects(change, key)) {
             self.restore_color_theme(cx);
         }
+        if affects(change, super::named_layouts::ENABLED_SETTING) {
+            self.named_layouts_enablement_changed();
+        }
         if affects(change, "workbench.iconTheme") {
             self.restore_file_icon_theme();
         }

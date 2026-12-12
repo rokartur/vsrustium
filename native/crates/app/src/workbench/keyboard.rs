@@ -525,6 +525,7 @@ impl Workbench {
         self.banner_context(window, &mut context);
         self.host_context(window, &mut context);
         self.layout_context(&mut context);
+        self.named_layouts_context(&mut context);
         if let Some(alignment) = self.quick_input_alignment(window) {
             context.insert("quickInputAlignment".into(), json!(alignment));
         }

@@ -381,9 +381,13 @@ impl Workbench {
             workbench.leave_panel_group();
             let active = workbench.editors.id;
             if let Some(grid) = workbench.editor_groups.grid.as_mut() {
-                match grid.is_maximized() {
+                let restored = grid.is_maximized();
+                match restored {
                     true => grid.restore(),
                     false => grid.maximize(active),
+                }
+                if restored && workbench.editor_groups.part == MAIN_PART {
+                    workbench.named_layout_group_restored();
                 }
                 cx.notify();
             }
@@ -801,7 +805,7 @@ impl Workbench {
 
     /// editorPart.ts `applyLayout`: the groups take the new layout in grid order; the editors of groups left
     /// without a place move to the last group.
-    fn apply_editor_layout(&mut self, orientation: Orientation, groups: &[GroupLayout], window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn apply_editor_layout(&mut self, orientation: Orientation, groups: &[GroupLayout], window: &mut Window, cx: &mut Context<Self>) {
         let bounds = self.editor_groups.part_bounds.get();
         let active = self.editors.id;
         let mut grid = self.editor_groups.grid.take().unwrap_or_else(|| EditorGrid::new(active, bounds.size.width, bounds.size.height));

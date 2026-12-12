@@ -515,6 +515,7 @@ impl Workbench {
             let hidden: Vec<Part> = [Part::SideBar, Part::Editor, Part::Panel, Part::AuxiliaryBar].into_iter().filter(|&part| self.stored_part_hidden(part)).collect();
             self.part_grid.grid = Some(Grid::new(width, height, sizes, stored, |part| if part == Part::ActivityBar { activity_bar_visible } else { !hidden.contains(&part) }));
             self.restore_zen_mode(window, cx);
+            self.restore_named_layout(window, cx);
         }
         let grid = self.part_grid.grid.as_ref().expect("laid out above");
         if grid.arrangement().side_bar != stored.side_bar {
@@ -707,7 +708,7 @@ impl Workbench {
 }
 
 mod parts_layout_state;
-pub(super) use parts_layout_state::{PartLayout, PartsLayoutState};
+pub(super) use parts_layout_state::PartsLayoutState;
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

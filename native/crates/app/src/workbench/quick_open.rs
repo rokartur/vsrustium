@@ -58,6 +58,9 @@ impl Drop for FilePickState {
 impl Workbench {
     /// Switches to the folder's workspace storage and reads the editor history from it.
     pub fn restore_workspace_state(&mut self, storage: Arc<Mutex<Storage>>) {
+        // Upstream reloads the window for another workspace: the active layout saves as the window closes.
+        self.save_named_layout_on_shutdown();
+        self.named_layouts = Default::default();
         self.workspace_storage = storage;
         self.reset_part_grid();
         self.restore_active_side_bar_container();
