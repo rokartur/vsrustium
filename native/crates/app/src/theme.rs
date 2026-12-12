@@ -58,6 +58,18 @@ pub struct Theme {
     extension_colors: Arc<ExtensionColors>,
 }
 
+/// `Theme::editor_tab_colors`: one group's Modern UI editor tab colors.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EditorTabColors {
+    pub active_background: Option<Rgba>,
+    pub active_hover_background: Option<Rgba>,
+    pub inactive_background: Option<Rgba>,
+    pub hover_background: Option<Rgba>,
+    pub active_foreground: Option<Rgba>,
+    pub inactive_foreground: Option<Rgba>,
+    pub hover_foreground: Option<Rgba>,
+}
+
 /// A contributed color's defaults for dark, light, high contrast and high contrast light themes: a hex value or the
 /// id of the color that provides it.
 type ExtensionColors = HashMap<String, [Option<String>; 4]>;
@@ -310,6 +322,90 @@ impl Theme {
     /// customized `editorGroupHeader.tabsBorder`.
     pub fn custom_tab_border(&self) -> Option<Rgba> {
         ["tab.border", "editorGroupHeader.tabsBorder"].into_iter().find(|key| self.customizes(key)).and_then(|key| self.color(key))
+    }
+
+    /// The Modern UI editor tab colors of a group (tabs.css, connectedEditorTabs.css) after modernTabColorCustomizations.ts:
+    /// a customized legacy `tab.*` color wins over the modern default unless a modern color is customized too. Connected
+    /// tabs fill only with an explicit color, `None` keeps their surface or the strip.
+    pub fn editor_tab_colors(&self, active_group: bool, connected: bool) -> EditorTabColors {
+        const ACTIVE: [&str; 2] = ["modernEditorTab.activeBackground", "modernTab.activeBackground"];
+        const INACTIVE: [&str; 1] = ["modernEditorTab.inactiveBackground"];
+        const HOVER: [&str; 2] = ["modernEditorTab.hoverBackground", "modernTab.hoverBackground"];
+        const ACTIVE_HOVER: [&str; 3] = ["modernEditorTab.activeHoverBackground", "modernEditorTab.hoverBackground", "modernTab.hoverBackground"];
+        const ACTIVE_FOREGROUND: [&str; 2] = ["modernEditorTab.activeForeground", "modernTab.activeForeground"];
+        const HOVER_FOREGROUND: [&str; 2] = ["modernEditorTab.hoverForeground", "modernTab.hoverForeground"];
+        let (unfocused_active, unfocused_inactive, unfocused_hover) = match active_group {
+            true => (None, None, None),
+            false => (Some("tab.unfocusedActiveBackground"), Some("tab.unfocusedInactiveBackground"), Some("tab.unfocusedHoverBackground")),
+        };
+        // `--modern-ui-editor-tab-unfocused-*` defaults to the focused variable: the legacy unfocused color, else the focused one.
+        let legacy = |focused: &str, unfocused: Option<&str>, modern: &[&str], related: &[&str]| match unfocused {
+            Some(unfocused) => self.legacy_tab_color(unfocused, modern, &[related, &[focused]].concat()).or_else(|| self.legacy_tab_color(focused, modern, related)),
+            None => self.legacy_tab_color(focused, modern, related),
+        };
+        let explicit = |modern_key: &str, focused: &str, unfocused: Option<&str>, modern: &[&str]| match modern.iter().any(|key| self.customizes(key)) {
+            true => self.color(modern_key),
+            false => match unfocused {
+                Some(unfocused) => self.legacy_tab_color(unfocused, modern, &[focused]),
+                None => self.legacy_tab_color(focused, modern, &[]),
+            },
+        };
+        let hover_foreground = legacy("tab.hoverForeground", (!active_group).then_some("tab.unfocusedHoverForeground"), &HOVER_FOREGROUND, &[]).or_else(|| self.color("modernEditorTab.hoverForeground"));
+        let active_foreground = legacy("tab.activeForeground", (!active_group).then_some("tab.unfocusedActiveForeground"), &ACTIVE_FOREGROUND, &[]).or_else(|| self.color("modernEditorTab.activeForeground"));
+        // The connected tabs' `:where` default is tab.inactiveForeground, outside high contrast.
+        let default_inactive_foreground = match connected && !self.kind.is_high_contrast() {
+            true => self.color("tab.inactiveForeground"),
+            false => self.color("foreground").map(|foreground| color_mix(foreground, 0.5, gpui::transparent_black().into())),
+        };
+        let inactive_foreground = match active_group {
+            true => self.legacy_tab_color("tab.inactiveForeground", &[], &["tab.activeForeground"]),
+            false => self.legacy_tab_color("tab.unfocusedInactiveForeground", &[], &["tab.inactiveForeground", "tab.activeForeground"]).or_else(|| self.legacy_tab_color("tab.inactiveForeground", &[], &["tab.activeForeground"])),
+        }
+        .or(default_inactive_foreground);
+        if connected {
+            // connectedEditorTabs.css: `--modern-ui-editor-tab-custom-*` or the connected surface and strip.
+            let active = match unfocused_active {
+                Some(unfocused) => self.theme_defined_active_tab_color(unfocused, &["tab.activeBackground"]),
+                None => self.theme_defined_active_tab_color("tab.activeBackground", &[]),
+            };
+            return EditorTabColors {
+                active_background: active,
+                active_hover_background: explicit("modernEditorTab.activeHoverBackground", "tab.hoverBackground", unfocused_hover, &ACTIVE_HOVER).or(active),
+                inactive_background: explicit("modernEditorTab.inactiveBackground", "tab.inactiveBackground", unfocused_inactive, &INACTIVE),
+                hover_background: explicit("modernEditorTab.hoverBackground", "tab.hoverBackground", unfocused_hover, &HOVER),
+                active_foreground,
+                inactive_foreground,
+                hover_foreground,
+            };
+        }
+        EditorTabColors {
+            active_background: legacy("tab.activeBackground", unfocused_active, &ACTIVE, &[]).or_else(|| self.color("modernEditorTab.activeBackground")),
+            active_hover_background: legacy("tab.hoverBackground", unfocused_hover, &ACTIVE_HOVER, &[]).or_else(|| self.color("modernEditorTab.activeHoverBackground")),
+            inactive_background: legacy("tab.inactiveBackground", unfocused_inactive, &INACTIVE, &[]).or_else(|| self.color("modernEditorTab.inactiveBackground")),
+            hover_background: legacy("tab.hoverBackground", unfocused_hover, &HOVER, &[]).or_else(|| self.color("modernEditorTab.hoverBackground")),
+            active_foreground,
+            inactive_foreground,
+            hover_foreground,
+        }
+    }
+
+    /// modernTabColorCustomizations.ts `resolveLegacyTabColor`: the legacy color when it, or a color its default derives
+    /// from, is customized and none of `modern` is.
+    fn legacy_tab_color(&self, legacy: &str, modern: &[&str], related: &[&str]) -> Option<Rgba> {
+        if modern.iter().any(|key| self.customizes(key)) || !(self.customizes(legacy) || related.iter().any(|key| self.customizes(key))) {
+            return None;
+        }
+        self.color(legacy)
+    }
+
+    /// `resolveThemeDefinedActiveTabColor` (#350185): a customized modern or legacy active background, else the theme
+    /// file's own modern one.
+    fn theme_defined_active_tab_color(&self, legacy: &str, related: &[&str]) -> Option<Rgba> {
+        const ACTIVE: [&str; 2] = ["modernEditorTab.activeBackground", "modernTab.activeBackground"];
+        if ACTIVE.iter().any(|key| self.customizes(key)) {
+            return self.color("modernEditorTab.activeBackground");
+        }
+        self.legacy_tab_color(legacy, &ACTIVE, related).or_else(|| ACTIVE.iter().any(|key| self.colors.contains_key(*key)).then(|| self.color("modernEditorTab.activeBackground")).flatten())
     }
 
     /// connectedPaneTabs.css `--modern-ui-connected-tab-border` of a panel or a side bar: the part's own
@@ -873,6 +969,14 @@ fn registry_default(key: &str, kind: ThemeKind) -> ColorValue {
         "tab.divider" => (Key("tab.border"), Key("tab.border"), Key("tab.border")),
         "tab.activeForeground" => (Hex("#FFFFFF"), Hex("#333333"), Hex("#FFFFFF")),
         "tab.inactiveForeground" => (Transparent(&Key("tab.activeForeground"), 0.5), Transparent(&Key("tab.activeForeground"), 0.7), Hex("#FFFFFF")),
+        "tab.activeBackground" => (Key("editor.background"), Key("editor.background"), Key("editor.background")),
+        "tab.unfocusedActiveBackground" => (Key("tab.activeBackground"), Key("tab.activeBackground"), Key("tab.activeBackground")),
+        "tab.inactiveBackground" => (Hex("#2D2D2D"), Hex("#ECECEC"), None),
+        "tab.unfocusedInactiveBackground" => (Key("tab.inactiveBackground"), Key("tab.inactiveBackground"), Key("tab.inactiveBackground")),
+        "tab.unfocusedActiveForeground" => (Transparent(&Key("tab.activeForeground"), 0.5), Transparent(&Key("tab.activeForeground"), 0.7), Hex("#FFFFFF")),
+        "tab.unfocusedInactiveForeground" => (Transparent(&Key("tab.inactiveForeground"), 0.5), Transparent(&Key("tab.inactiveForeground"), 0.5), Hex("#FFFFFF")),
+        "tab.unfocusedHoverBackground" => (Transparent(&Key("tab.hoverBackground"), 0.5), Transparent(&Key("tab.hoverBackground"), 0.7), None),
+        "tab.unfocusedHoverForeground" => (Transparent(&Key("tab.hoverForeground"), 0.5), Transparent(&Key("tab.hoverForeground"), 0.5), None),
         "editorBracketMatch.background" => (Hex("#0064001A"), Hex("#0064001A"), Hex("#0064001A")),
         "editorBracketMatch.border" => (Hex("#888"), Hex("#B9B9B9"), Key("contrastBorder")),
         "editorWarning.foreground" => (Hex("#CCA700"), Hex("#BF8803"), Hex("#FFD370")),
@@ -1233,7 +1337,10 @@ fn hc_light_default(key: &str) -> ColorValue {
         "breadcrumbPicker.background" => Key("editorWidget.background"),
         "tab.border" => Key("contrastBorder"),
         "tab.divider" => Key("tab.border"),
-        "tab.activeForeground" | "tab.inactiveForeground" => Hex("#292929"),
+        "tab.activeForeground" | "tab.inactiveForeground" | "tab.unfocusedActiveForeground" | "tab.unfocusedInactiveForeground" => Hex("#292929"),
+        "tab.activeBackground" => Key("editor.background"),
+        "tab.unfocusedActiveBackground" => Key("tab.activeBackground"),
+        "tab.unfocusedInactiveBackground" => Key("tab.inactiveBackground"),
         "textLink.foreground" => Hex("#0F4A85"),
         "textLink.activeForeground" => Hex("#0F4A85"),
         "search.resultsInfoForeground" => Key("foreground"),
@@ -2017,6 +2124,86 @@ mod tests {
         assert_eq!(theme.custom_tab_border().map(hex).as_deref(), Some("#123456ff"));
         theme.set_customizations(&json!({ "editorGroupHeader.tabsBorder": "#123456", "tab.border": "#654321" }), &json!({}));
         assert_eq!(theme.custom_tab_border().map(hex).as_deref(), Some("#654321ff"));
+    }
+
+    /// A dark theme whose file defines only `colors`, as `ColorThemeData.createUnloadedTheme('vs-dark', colors)`.
+    fn theme_with_colors(colors: Value, customizations: Value) -> Theme {
+        let mut theme = builtin_theme("Dark Modern");
+        theme.colors = colors.as_object().unwrap().iter().map(|(key, value)| (key.clone(), parse_hex(value.as_str().unwrap()).unwrap())).collect();
+        theme.set_customizations(&customizations, &json!({}));
+        theme
+    }
+
+    /// modernUI.contribution.test.ts (1.150.0, #350185) "uses theme-defined modern tab backgrounds while preserving user
+    /// customizations": the active tab's fill in the active and an inactive group; a connected one without a color of
+    /// its own keeps the editor's background.
+    #[test]
+    fn theme_defined_modern_tab_backgrounds_keep_the_user_customizations() {
+        let cases = [
+            (json!({ "modernEditorTab.activeBackground": "#2468AC", "tab.activeBackground": "#123456" }), json!({}), true),
+            (json!({ "modernEditorTab.activeBackground": "#2468AC", "tab.activeBackground": "#123456" }), json!({}), false),
+            (json!({ "modernTab.activeBackground": "#345678" }), json!({}), true),
+            (json!({ "modernEditorTab.activeBackground": "#2468AC" }), json!({ "tab.activeBackground": "#56789A" }), true),
+            (json!({ "modernEditorTab.activeBackground": "#2468AC" }), json!({ "modernEditorTab.activeBackground": "#789ABC" }), true),
+            (json!({ "modernEditorTab.activeBackground": "#00000000" }), json!({}), true),
+            (json!({ "tab.activeBackground": "#123456" }), json!({}), true),
+        ];
+        let actual: Vec<[String; 2]> = cases
+            .into_iter()
+            .map(|(colors, customizations, connected)| {
+                let theme = theme_with_colors(json!({ "editor.background": "#000000" }).as_object().unwrap().iter().chain(colors.as_object().unwrap()).map(|(key, value)| (key.clone(), value.clone())).collect::<serde_json::Map<_, _>>().into(), customizations);
+                [true, false].map(|active_group| hex(theme.editor_tab_colors(active_group, connected).active_background.or(theme.color("editor.background")).unwrap()))
+            })
+            .collect();
+        let expected = ["#2468acff", "#2468acff", "#345678ff", "#56789aff", "#789abcff", "#00000000", "#000000ff"];
+        assert_eq!(actual, expected.map(|color| [color.to_string(), color.to_string()]));
+    }
+
+    /// modernUI.contribution.test.ts "derives inactive tab foreground from a legacy active foreground customization".
+    #[test]
+    fn a_customized_active_tab_foreground_derives_the_inactive_ones() {
+        let theme = theme_with_colors(json!({ "editor.background": "#000000" }), json!({ "tab.activeForeground": "#FEDCBA" }));
+        let inactive = [true, false].map(|active_group| theme.editor_tab_colors(active_group, false).inactive_foreground.map(hex).unwrap());
+        assert_eq!(inactive, ["#fedcba80", "#fedcba40"]);
+    }
+
+    /// modernUI.contribution.test.ts "prefers editor-specific modern tab customizations over legacy colors" (pills) and
+    /// "prefers explicit modern tab customizations over legacy colors" (connected tabs).
+    #[test]
+    fn modern_tab_customizations_win_over_legacy_ones() {
+        let theme = theme_with_colors(
+            json!({ "editor.background": "#000000", "modernTab.activeBackground": "#ABCDEF", "modernTab.activeForeground": "#102030" }),
+            json!({
+                "modernEditorTab.activeBackground": "#2468AC", "modernEditorTab.activeForeground": "#13579B", "modernEditorTab.activeHoverBackground": "#48ACF0",
+                "modernEditorTab.inactiveBackground": "#369CF0", "modernEditorTab.hoverBackground": "#7C2D12", "modernEditorTab.hoverForeground": "#FFEDD5",
+                "tab.activeBackground": "#123456", "tab.activeForeground": "#FEDCBA", "tab.hoverBackground": "#456789", "tab.inactiveBackground": "#345678",
+            }),
+        );
+        let pill = theme.editor_tab_colors(true, false);
+        let pill = [pill.active_background, pill.active_foreground, pill.inactive_background, pill.active_hover_background, pill.hover_background, pill.hover_foreground].map(|color| color.map(hex).unwrap());
+        assert_eq!(pill, ["#2468acff", "#13579bff", "#369cf0ff", "#48acf0ff", "#7c2d12ff", "#ffedd5ff"]);
+        let theme = theme_with_colors(
+            json!({ "editor.background": "#000000" }),
+            json!({ "modernTab.activeBackground": "#ABCDEF", "modernTab.activeForeground": "#102030", "modernTab.hoverBackground": "#9A3412", "modernTab.hoverForeground": "#FFF7ED", "tab.activeBackground": "#123456", "tab.activeForeground": "#FEDCBA" }),
+        );
+        let connected = theme.editor_tab_colors(true, true);
+        let connected = [connected.active_background, connected.active_foreground, connected.hover_background, connected.hover_foreground].map(|color| color.map(hex).unwrap());
+        assert_eq!(connected, ["#abcdefff", "#102030ff", "#9a3412ff", "#fff7edff"]);
+    }
+
+    /// modernTabColorCustomizations.ts `resolveLegacyTabColor`: a customized legacy color drives the pills of both
+    /// groups, the unfocused ones through their registry defaults, until a modern color is customized.
+    #[test]
+    fn legacy_tab_customizations_color_the_modern_pills() {
+        let theme = theme_with_colors(json!({ "editor.background": "#000000" }), json!({ "tab.activeBackground": "#123456", "tab.hoverBackground": "#456789", "tab.unfocusedHoverBackground": "#0A0B0C" }));
+        let colors = |active_group| {
+            let colors = theme.editor_tab_colors(active_group, false);
+            [colors.active_background, colors.hover_background, colors.active_hover_background].map(|color| color.map(hex).unwrap())
+        };
+        assert_eq!(colors(true), ["#123456ff", "#456789ff", "#456789ff"]);
+        assert_eq!(colors(false), ["#123456ff", "#0a0b0cff", "#0a0b0cff"]);
+        let default = theme_with_colors(json!({ "editor.background": "#000000" }), json!({}));
+        assert_eq!(default.editor_tab_colors(true, true), EditorTabColors { active_hover_background: None, inactive_background: None, hover_background: None, active_background: None, ..default.editor_tab_colors(true, true) });
     }
 
     /// debugColors.test.ts (1.150.0, #350385): the Debug Console's info and warning colors take the theme's editor

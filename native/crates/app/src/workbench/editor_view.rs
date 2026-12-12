@@ -667,15 +667,12 @@ impl Workbench {
         let sticky_sizing = self.sticky_tab_width(index).or(cut);
         let compact = sticky_sizing == Some(28.);
         let readonly = self.readonly(&editor.document().scheme, &editor.document().path).is_some();
-        let action_foreground = match active {
-            true => self.foreground_or("modernEditorTab.activeForeground"),
-            // modernUI tabs.css: `color-mix(foreground 50%, transparent)`, which connected tabs outside high contrast
-            // replace with tab.inactiveForeground.
-            false if pill || self.theme.kind.is_high_contrast() => crate::theme::color_mix(self.color("foreground"), 0.5, gpui::transparent_black().into()),
-            false => self.foreground_or("tab.inactiveForeground"),
-        };
-        // modernUI tabs.css `.tab:hover:not(.active)`: the label and the action in modernEditorTab.hoverForeground.
-        let hover_foreground = self.foreground_or("modernEditorTab.hoverForeground");
+        // modernTabColorCustomizations.ts: the group's tab colors with the user's legacy `tab.*` customizations.
+        let colors = self.theme.editor_tab_colors(!self.editor_groups.drawing_inactive, !pill);
+        let or_foreground = |color: Option<Rgba>| color.unwrap_or(self.color("foreground"));
+        let action_foreground = or_foreground(if active { colors.active_foreground } else { colors.inactive_foreground });
+        // modernUI tabs.css `.tab:hover:not(.active)`: the label and the action in the hover foreground.
+        let hover_foreground = or_foreground(colors.hover_foreground);
         let tab_group = gpui::SharedString::from(format!("tab-{index}"));
         // tabs.css colors `.tab-label:not(.monaco-decoration-itemColor)`: a decorated label (read-only, no color of its
         // own) inherits the tab's color from multieditortabscontrol.css, `tab.activeForeground` when active.
@@ -790,8 +787,8 @@ impl Workbench {
             .text_color(foreground)
             // GPUI lays text out before group hitboxes exist, so the label's hover color is the tab's own hover style.
             .when(!active && decoration_color.is_none() && !orphaned, |tab| tab.hover(move |tab| tab.text_color(hover_foreground)))
-            .when(!active && !upper && !pill, |tab| tab.child(self.inactive_tab_hover_fill(tab_group.clone())))
-            .when_some(pill_top, |tab, top| tab.child(self.pill_tab_fill(active, top, tab_group.clone()).debug_selector(move || format!("tab-pill-{index}"))))
+            .when(!active && !upper && !pill, |tab| tab.child(self.inactive_tab_hover_fill(colors, tab_group.clone())))
+            .when_some(pill_top, |tab, top| tab.child(self.pill_tab_fill(active, colors, top, tab_group.clone()).debug_selector(move || format!("tab-pill-{index}"))))
             .when(self.shows_tab_divider(index, active, row), |tab| {
                 // A pill's divider centers on its content box, inside the border-block.
                 let divider = self.tab_divider().when_some(pill_top, |divider, top| divider.top(px(top + 4.)).mt_0());
@@ -843,7 +840,7 @@ impl Workbench {
                     (None, true) => (4., 6.5),
                     (None, false) => (5.5, 6.5),
                 };
-                tab.child(div().absolute().top(px(close_top)).right(px(close_right)).when(!(active || dirty || sticky || close_focused), |close| close.opacity(0.).group_hover(tab_group, |close| close.opacity(1.))).child(close))
+                tab.child(div().absolute().top(px(close_top)).right(px(close_right)).when(!(active || dirty || sticky || close_focused), |close| close.opacity(0.).group_hover(tab_group.clone(), |close| close.opacity(1.))).child(close))
             });
         if !active || pill {
             return div().h_full().flex_none().child(tab);
@@ -854,10 +851,13 @@ impl Workbench {
             return div().h_full().flex_none().relative().child(fill).child(tab);
         }
         // The fill starts in the part's top border row; its caps and shoulders are cornerRadius-medium plus the stroke.
-        let surface = self.color("editor.background");
+        // connectedEditorTabs.css `--modern-ui-connected-tab-active-background`, its hover variant while hovered.
+        let surface = colors.active_background.unwrap_or(self.color("editor.background"));
+        let hover_surface = colors.active_hover_background.unwrap_or(surface);
         let border = self.connected_tab_border();
         let radius = px(7.);
-        let shoulder = |piece: Div| piece.absolute().bottom_0().size(radius).bg(surface);
+        let surface_bg = |piece: Div| piece.bg(surface).group_hover(tab_group.clone(), move |piece| piece.bg(hover_surface));
+        let shoulder = |piece: Div| surface_bg(piece.absolute().bottom_0().size(radius));
         let strip_corner = || div().size_full().bg(self.tab_strip_background()).border_b_1().border_color(border);
         let TabRow::Main { first, clip, after_sticky, .. } = row else { unreachable!("the upper bar's tab returned above") };
         // connectedEditorTabs.css: the first tab's top left corner is the part's, square in compact density.
@@ -871,7 +871,7 @@ impl Workbench {
         // (`.tab-connected-overflow-edge.connected-tab-right-clipped`).
         // A wrapped last row's fill starts in the tab's 2px border-block and reaches through the strip's bottom line.
         let (fill_top, fill_height) = if wrapped { (2., WRAPPED_TAB_ROW_HEIGHT - 1.) } else { (-1., TAB_STRIP_HEIGHT + 1.) };
-        let fill = || div().absolute().top(px(fill_top)).h(px(fill_height)).bg(surface).border_t_1().border_color(border);
+        let fill = || surface_bg(div().absolute().top(px(fill_top)).h(px(fill_height))).border_t_1().border_color(border);
         // The part's `.content` clips the first tab's square top left corner to its 8px radius (connectedEditorTabs.css
         // rounds only the fill's top right). GPUI clips to rectangles only: the fill starts past the corner and a piece
         // of the clipped shape fills it.
@@ -904,17 +904,25 @@ impl Workbench {
             .child(shoulder(div().right(px(clip.right) - radius)).child(strip_corner().border_l_1().rounded_bl(radius)))
     }
 
-    /// connectedEditorTabs.css: a hovered inactive tab's `.tab-fill` is inset 2px at the sides, reaches 1px below the
-    /// tab and takes `color-mix(foreground 6%, strip background)`.
-    fn inactive_tab_hover_fill(&self, tab_group: gpui::SharedString) -> Div {
-        let background = crate::theme::color_mix(self.color("foreground"), 0.06, self.tab_strip_background());
-        // shortcut: a theme's own tab hover colors (modernTabColorCustomizations.ts) are not read; port that module when a theme needs them.
-        div().absolute().left(px(2.)).right(px(2.)).top_0().bottom(px(-1.)).rounded(px(4.)).group_hover(tab_group, move |fill| fill.bg(background))
+    /// connectedEditorTabs.css: an inactive tab's `.tab-fill` is inset 2px at the sides and reaches 1px below the tab, in
+    /// the explicit inactive color, else the strip's; hovered, the explicit hover color, else `color-mix(foreground 6%,
+    /// strip background)`.
+    fn inactive_tab_hover_fill(&self, colors: crate::theme::EditorTabColors, tab_group: gpui::SharedString) -> Div {
+        let hover = colors.hover_background.unwrap_or_else(|| crate::theme::color_mix(self.color("foreground"), 0.06, self.tab_strip_background()));
+        div()
+            .absolute()
+            .left(px(2.))
+            .right(px(2.))
+            .top_0()
+            .bottom(px(-1.))
+            .rounded(px(4.))
+            .when_some(colors.inactive_background, |fill, background| fill.bg(background))
+            .group_hover(tab_group, move |fill| fill.bg(hover))
     }
 
-    /// modernUI tabs.css `.tab-fill`: a 24px pill inset 2px at the sides, `top` below the tab's top, in the
-    /// modernEditorTab colors; high contrast strokes it instead, dashed while an inactive tab is hovered.
-    fn pill_tab_fill(&self, active: bool, top: f32, tab_group: gpui::SharedString) -> Div {
+    /// modernUI tabs.css `.tab-fill`: a 24px pill inset 2px at the sides, `top` below the tab's top, in the group's
+    /// tab colors; high contrast strokes it instead, dashed while an inactive tab is hovered.
+    fn pill_tab_fill(&self, active: bool, colors: crate::theme::EditorTabColors, top: f32, tab_group: gpui::SharedString) -> Div {
         let fill = div().absolute().left(px(2.)).right(px(2.)).top(px(top)).h(px(24.)).rounded(px(4.));
         if self.theme.kind.is_high_contrast() {
             let contrast = self.color("contrastActiveBorder");
@@ -924,11 +932,12 @@ impl Workbench {
             };
         }
         let (rest, hover) = match active {
-            true => ("modernEditorTab.activeBackground", "modernEditorTab.activeHoverBackground"),
-            false => ("modernEditorTab.inactiveBackground", "modernEditorTab.hoverBackground"),
+            true => (colors.active_background, colors.active_hover_background),
+            false => (colors.inactive_background, colors.hover_background),
         };
-        let hover = self.color(hover);
-        fill.bg(self.color(rest)).group_hover(tab_group, move |fill| fill.bg(hover))
+        let transparent = gpui::transparent_black().into();
+        let hover = hover.unwrap_or(transparent);
+        fill.bg(rest.unwrap_or(transparent)).group_hover(tab_group, move |fill| fill.bg(hover))
     }
 
     /// connectedEditorTabs.css `.tab:not(.active) + .tab:not(.active) > .tab-divider`: 1x16px of tab.divider at the
