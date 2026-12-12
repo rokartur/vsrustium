@@ -258,14 +258,21 @@ impl Theme {
 
     fn resolve(&self, key: &str) -> Option<Rgba> {
         match self.custom_colors.get(key) {
-            Some(Some(color)) => return Some(*color),
-            Some(None) => {}
-            None => {
-                if let Some(color) = self.colors.get(key) {
-                    return Some(*color);
-                }
-            }
+            Some(Some(color)) => Some(*color),
+            Some(None) => self.default_color(key),
+            None => self.theme_color(key),
         }
+    }
+
+    /// `getColor(color, true, ignoreOverrides)`: the theme file's color, else the default, without the user's.
+    fn theme_color(&self, key: &str) -> Option<Rgba> {
+        match self.colors.get(key) {
+            Some(color) => Some(*color),
+            None => self.default_color(key),
+        }
+    }
+
+    fn default_color(&self, key: &str) -> Option<Rgba> {
         if let Some(defaults) = self.extension_colors.get(key) {
             let index = match self.kind {
                 ThemeKind::Dark => 0,
@@ -407,6 +414,7 @@ impl Theme {
                 Some(less_prominent(color, background, *factor, *transparency))
             }
             ColorValue::IfDefinedThenElse(key, then, otherwise) => self.evaluate(if self.defines(key) { then } else { otherwise }),
+            ColorValue::ThemeColor(key) => self.theme_color(key),
         }
     }
 }
@@ -581,6 +589,8 @@ pub(crate) enum ColorValue {
     LessProminent(&'static ColorValue, &'static ColorValue, f32, f32),
     /// `ifDefinedThenElse`: the first color when the theme defines the key, else the second.
     IfDefinedThenElse(&'static str, &'static ColorValue, &'static ColorValue),
+    /// `themeColor`: the key's color without the user's customization of that key.
+    ThemeColor(&'static str),
 }
 
 const MINIMAP_FIND_MATCH: ColorValue = ColorValue::Opacity(&ColorValue::Key("editorOverviewRuler.findMatchForeground"), 0.8);
@@ -1942,5 +1952,47 @@ mod tests {
         assert_eq!(theme.custom_tab_border().map(hex).as_deref(), Some("#123456ff"));
         theme.set_customizations(&json!({ "editorGroupHeader.tabsBorder": "#123456", "tab.border": "#654321" }), &json!({}));
         assert_eq!(theme.custom_tab_border().map(hex).as_deref(), Some("#654321ff"));
+    }
+
+    /// debugColors.test.ts (1.150.0, #350385): the Debug Console's info and warning colors take the theme's editor
+    /// diagnostic colors, not the user's transparent customizations of them; its own customizations still win.
+    #[test]
+    fn debug_console_colors_ignore_customized_editor_diagnostic_colors() {
+        let unloaded = |kind, colors: &[(&str, &str)]| {
+            let mut theme = builtin_theme("Dark Modern");
+            theme.kind = kind;
+            theme.colors = colors.iter().map(|(key, value)| (key.to_string(), parse_hex(value).unwrap())).collect();
+            theme
+        };
+        let transparent = json!({ "editorInfo.foreground": "#00000000", "editorWarning.foreground": "#00000000" });
+        let console = |theme: &Theme| ["debugConsole.infoForeground", "debugConsole.warningForeground"].map(|key| theme.color(key).map(hex).unwrap());
+        let kinds = [ThemeKind::Dark, ThemeKind::Light, ThemeKind::HighContrastDark, ThemeKind::HighContrastLight];
+        let defaults = [["#59a4f9ff", "#cca700ff"], ["#0063d3ff", "#bf8803ff"], ["#ffffffff", "#008000ff"], ["#292929ff", "#895503ff"]];
+        let theme_defined = [["#17ff12ff", "#ff1212ff"], ["#17ff12ff", "#ff1212ff"], ["#ffffffff", "#008000ff"], ["#292929ff", "#ff1212ff"]];
+        let diagnostics = [("editorInfo.foreground", "#17ff12"), ("editorWarning.foreground", "#ff1212")];
+        for (index, kind) in kinds.into_iter().enumerate() {
+            let mut theme = unloaded(kind, &[]);
+            theme.set_customizations(&transparent, &json!({}));
+            assert_eq!(console(&theme), defaults[index], "{kind:?}");
+            let mut theme = unloaded(kind, &diagnostics);
+            theme.set_customizations(&transparent, &json!({}));
+            assert_eq!(console(&theme), theme_defined[index], "{kind:?} theme-defined");
+        }
+        let mut theme = unloaded(ThemeKind::Dark, &[diagnostics[0], diagnostics[1], ("debugConsole.infoForeground", "#112233"), ("debugConsole.warningForeground", "#445566")]);
+        assert_eq!(console(&theme), ["#112233ff", "#445566ff"]);
+        theme.set_customizations(&json!({ "editorInfo.foreground": "#00000000", "editorWarning.foreground": "#00000000", "debugConsole.infoForeground": "#123456", "debugConsole.warningForeground": "#abcdef" }), &json!({}));
+        assert_eq!(console(&theme), ["#123456ff", "#abcdefff"]);
+    }
+
+    /// colorThemeData.test.ts "preserves default-color customization semantics" (1.150.0): `"default"` unsets the
+    /// theme's color, the theme color without overrides keeps it.
+    #[test]
+    fn a_default_customization_unsets_the_theme_color_but_not_the_theme_color_without_overrides() {
+        let mut theme = builtin_theme("Dark Modern");
+        theme.colors = HashMap::from([("editor.background".to_string(), parse_hex("#202020").unwrap())]);
+        theme.set_customizations(&json!({ "editor.background": "#123456" }), &json!({}));
+        assert_eq!([theme.color("editor.background"), theme.theme_color("editor.background")].map(|color| hex(color.unwrap())), ["#123456ff", "#202020ff"]);
+        theme.set_customizations(&json!({ "editor.background": "default" }), &json!({}));
+        assert_eq!([theme.color("editor.background"), theme.theme_color("editor.background")].map(|color| hex(color.unwrap())), ["#1e1e1eff", "#202020ff"]);
     }
 }
