@@ -1370,7 +1370,17 @@ impl Workbench {
 
     /// No color resolves to transparent, as an unset CSS variable does.
     fn color(&self, key: &str) -> Rgba {
-        self.theme.color(key).unwrap_or(transparent_black().into())
+        self.part_color(key).unwrap_or(transparent_black().into())
+    }
+
+    /// modernUI sidebarColors.css: inside both side bars, the only places the port reads them by key, `modernSideBar`
+    /// colors stand in for `sideBar.background` and `sideBar.foreground`; colors derived from those keep the theme's.
+    fn part_color(&self, key: &str) -> Option<Rgba> {
+        match key {
+            "sideBar.background" => self.theme.modern_side_bar_background().or_else(|| self.theme.color(key)),
+            "sideBar.foreground" => self.theme.color("modernSideBar.foreground").or_else(|| self.theme.color(key)),
+            _ => self.theme.color(key),
+        }
     }
 
     /// `var(--vscode-editorHoverWidget-linkForeground, var(--vscode-<fallback>))`: a link's color in hovers, messages
@@ -1381,7 +1391,7 @@ impl Workbench {
 
     /// A foreground key with no color inherits, as CSS `color` does; every part here inherits `foreground`.
     fn foreground_or(&self, key: &str) -> Rgba {
-        self.theme.color(key).unwrap_or(self.color("foreground"))
+        self.part_color(key).unwrap_or(self.color("foreground"))
     }
 
     /// The command center's Go Back and Go Forward (`MenuId.CommandCenter` orders 1 and 2): enabled by their
@@ -2436,6 +2446,28 @@ mod tests {
         let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../port/fixtures/workspace");
         let host = HostSync::new(std::sync::mpsc::channel().0);
         cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), Some(Workspace::folder(folder)), Languages::new(&[]), crate::default_settings(), host, cx));
+    }
+
+    /// modernUI.contribution.test.ts "uses optional modern side bar colors only while Modern UI is enabled" and "preserves
+    /// separately themed side bar titles, section headers, and sticky scroll" (#350536): inside the side bars the
+    /// modernSideBar colors replace sideBar.background, sideBar.foreground and the card's border; the colors derived
+    /// from sideBar.* keep the theme's.
+    #[gpui::test]
+    fn modern_side_bar_colors_replace_the_side_bar_colors_inside_the_side_bars(cx: &mut TestAppContext) {
+        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Light Modern").unwrap();
+        let host = HostSync::new(std::sync::mpsc::channel().0);
+        let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), host, cx));
+        let read = |colors: serde_json::Value, cx: &mut gpui::VisualTestContext| {
+            workbench.update(cx, |workbench, _| {
+                workbench.theme.set_customizations(&colors, &json!({}));
+                [workbench.color("sideBar.background"), workbench.foreground_or("sideBar.foreground"), workbench.color(workbench.theme.side_bar_card_border()), workbench.foreground_or("sideBarTitle.foreground"), workbench.foreground_or("sideBarSectionHeader.foreground")]
+            })
+        };
+        let theme_colors = read(json!({ "sideBar.background": "#EEEEEE", "sideBar.foreground": "#222222", "surface.border": "#555555" }), cx);
+        assert_eq!(theme_colors, [0xeeeeee, 0x222222, 0x555555, 0x3b3b3b, 0x3b3b3b].map(gpui::rgb));
+        let modern = read(json!({ "sideBar.background": "#EEEEEE", "sideBar.foreground": "#222222", "surface.border": "#555555", "modernSideBar.background": "#123456", "modernSideBar.foreground": "#FFFFFF", "modernSideBar.border": "#345678" }), cx);
+        assert_eq!(modern, [0x123456, 0xffffff, 0x345678, 0x3b3b3b, 0x3b3b3b].map(gpui::rgb));
     }
 
     /// A root of another scheme is read through the host thread's providers when the Explorer draws it; with no

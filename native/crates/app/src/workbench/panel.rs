@@ -655,9 +655,9 @@ impl Workbench {
     fn pane_composite_card(&self, part: Part, background: &str) -> Div {
         let card = div().flex_1().min_w_0().flex().flex_col().overflow_hidden().border_1().bg(self.color(background));
         if !self.compact_density() {
-            return card.rounded(px(8.)).border_color(self.color("surface.border"));
+            return card.rounded(px(8.)).border_color(self.color(if part == Part::Panel { "surface.border" } else { self.theme.side_bar_card_border() }));
         }
-        let stroke = if part == Part::Panel { "modernPanel.border" } else { "surface.border" };
+        let stroke = if part == Part::Panel { "modernPanel.border" } else { self.theme.side_bar_card_border() };
         card.border_color(gpui::transparent_black()).child(self.compact_card_strokes(stroke, [false, true, true, self.part_at_left_edge(part)], true))
     }
 

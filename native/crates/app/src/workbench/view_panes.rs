@@ -818,7 +818,8 @@ impl Workbench {
         let foreground = self.foreground_or("sideBarSectionHeader.foreground");
         // modernUI paneHeaders.css: in the panel the header takes the panel's background and separator colors.
         let in_panel = self.container_location(container.container_id()) == super::layout::Part::Panel;
-        let background = self.color(if in_panel { "panel.background" } else { "sideBar.background" });
+        // paneHeaders.css: a side bar's headers keep the theme's sideBar.background under a modernSideBar.background.
+        let background = self.theme.color(if in_panel { "panel.background" } else { "sideBar.background" }).unwrap_or(gpui::transparent_black().into());
         let horizontal = self.panes(container).view.as_ref().is_some_and(PaneView::is_horizontal);
         // paneview.ts `style`: side by side the border is the pane's left one, not the header's top one.
         let border = match in_panel {

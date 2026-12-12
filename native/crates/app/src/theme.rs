@@ -323,6 +323,21 @@ impl Theme {
         own.or_else(|| self.color(if self.kind.is_high_contrast() { "contrastBorder" } else { "modernPanel.border" }))
     }
 
+    /// common/theme.ts `getModernSideBarBackground`: `modernSideBar.background` made opaque over the side bar's, itself
+    /// made opaque over the editor's, over black or white.
+    pub fn modern_side_bar_background(&self) -> Option<Rgba> {
+        let background = self.color("modernSideBar.background")?;
+        let fallback = parse_hex(if self.kind.is_light() { "#FFFFFF" } else { "#000000" }).expect("a hex color");
+        let editor = make_opaque(self.color("editor.background").unwrap_or(fallback), fallback);
+        let side_bar = make_opaque(self.color("sideBar.background").unwrap_or(editor), editor);
+        Some(make_opaque(background, side_bar))
+    }
+
+    /// floatingPanels.css `--modern-ui-floating-card-edge-color` and the compact stroke of both side bars.
+    pub fn side_bar_card_border(&self) -> &'static str {
+        if self.color("modernSideBar.border").is_some() { "modernSideBar.border" } else { "surface.border" }
+    }
+
     /// `ColorThemeData.getColorCustomization`: the user's settings set the color.
     fn customizes(&self, key: &str) -> bool {
         matches!(self.custom_colors.get(key), Some(Some(_)))
@@ -1966,6 +1981,21 @@ mod tests {
             assert_eq!(outlines(json!({ "modernSideBar.border": "#345678" })), [default.clone(), Some("#345678ff".to_string())], "{name}");
             assert_eq!(outlines(json!({ "modernSideBar.border": "#345678", "sideBarTitle.connectedTabsBorder": "#777777" })), [default, side_custom], "{name}");
         }
+    }
+
+    /// modernUI.contribution.test.ts "composites translucent modern side bar backgrounds once and restores the theme"
+    /// (#350536): modernSideBar.background is made opaque over sideBar.background, itself over the editor's.
+    #[test]
+    fn a_translucent_modern_side_bar_background_is_composited_once() {
+        let mut theme = builtin_theme("Dark Modern");
+        let mut background = |colors: Value| {
+            theme.set_customizations(&json!({ "sideBar.background": "#101010", "editor.background": "#FFFFFF" }).as_object().unwrap().iter().chain(colors.as_object().unwrap()).map(|(key, value)| (key.clone(), value.clone())).collect::<serde_json::Map<_, _>>().into(), &json!({}));
+            theme.modern_side_bar_background().map(hex)
+        };
+        assert_eq!(background(json!({})), None);
+        assert_eq!(background(json!({ "modernSideBar.background": "#FF000080" })).as_deref(), Some("#870707ff"));
+        assert_eq!(background(json!({ "modernSideBar.background": "#FF000080", "sideBar.background": "#000000" })).as_deref(), Some("#800000ff"));
+        assert_eq!(background(json!({ "modernSideBar.background": "#123456" })).as_deref(), Some("#123456ff"));
     }
 
     /// suggestWidgetColors.test.ts "focused match highlights follow the source of the focused row background".

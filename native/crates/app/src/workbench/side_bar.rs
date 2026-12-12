@@ -40,11 +40,11 @@ impl Workbench {
         let card = if self.compact_density() {
             // floatingPanels.css: a right rail draws the seam it shares with the side bar.
             let edges = [false, !(activity_bar_visible && !left), true, self.part_at_left_edge(super::layout::Part::SideBar)];
-            card.border_1().border_color(gpui::transparent_black()).child(self.compact_card_strokes("surface.border", edges, true))
+            card.border_1().border_color(gpui::transparent_black()).child(self.compact_card_strokes(self.theme.side_bar_card_border(), edges, true))
         } else {
             card.border_t_1()
                 .border_b_1()
-                .border_color(self.color("surface.border"))
+                .border_color(self.color(self.theme.side_bar_card_border()))
                 // The seam with the activity bar is the bar's border; the side bar keeps a transparent 1px edge there.
                 .when(activity_bar_visible && left, |card| card.border_r_1().pl(px(1.)).rounded_r(px(8.)))
                 .when(activity_bar_visible && !left, |card| card.border_l_1().pr(px(1.)).rounded_l(px(8.)))
