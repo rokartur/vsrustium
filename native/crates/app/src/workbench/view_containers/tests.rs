@@ -543,3 +543,25 @@ fn a_side_bar_left_empty_by_a_removed_container_shows_extensions_again(cx: &mut 
     });
     assert!(cx.debug_bounds("pane-header-portPanes.first").is_none());
 }
+
+/// viewPaneContainer.test.ts "side bars use the full content height while panel bottom spacing remains unchanged": the
+/// side bar's panes fill it below the composite title, in both densities (#351765).
+#[gpui::test]
+fn side_bar_panes_use_the_full_content_height(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+    let theme = load_theme(&[themes], "Dark Modern").unwrap();
+    let dir = std::env::temp_dir().join(format!("rscode-side-bar-panes-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("User")).unwrap();
+    let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), dir.join("User"), None)));
+    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx));
+    for density in ["default", "compact"] {
+        workbench.update(cx, |workbench, cx| {
+            workbench.settings.lock().unwrap().update_value_derived("window.density.layout", Some(&serde_json::json!(density))).unwrap();
+            workbench.layout_view_panes(700., cx);
+            // The card's 2px of borders and the 32px composite title.
+            assert_eq!(workbench.panes(PaneContainer::Explorer).view.as_ref().expect("laid out").height(), 666., "{density}");
+        });
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
