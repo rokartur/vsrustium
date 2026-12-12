@@ -814,3 +814,25 @@ fn unchanged_bars_drag_and_the_breadcrumbs_reveal_their_symbol(cx: &mut TestAppC
     assert!(!hidden.contains(200), "outer's line shows: {hidden:?}");
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// multiDiffEditorWithFileList.test.ts 'sets whether it offers the file list whenever it becomes the active editor of
+/// its group, and not while another editor of the group is' (#350080): the keys come from the active editor alone.
+#[gpui::test]
+fn the_file_list_context_keys_follow_the_active_editor(cx: &mut TestAppContext) {
+    let (dir, workbench, _receiver, cx) = workbench_in("multi-diff-file-list-keys", cx);
+    let options = json!({ "multiDiffSourceUri": { "scheme": "scm-history-item", "path": "/repo/1..2" }, "title": "Changes", "resources": [{ "originalUri": file_uri(&dir.join("a.txt")), "modifiedUri": file_uri(&dir.join("b.txt")) }] });
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("_workbench.openMultiDiffEditor", vec![options.clone()], window, cx)));
+    cx.run_until_parked();
+    let read = |cx: &mut VisualTestContext| {
+        let context = workbench.update_in(cx, |workbench, window, _| workbench.key_context(window));
+        ["multiDiffEditorFileListAvailable", "multiDiffEditorFileListEnabled"].map(|key| context.get(key) == Some(&json!(true)))
+    };
+    let shown = read(cx);
+    workbench.update_in(cx, |workbench, window, cx| workbench.open_file(dir.join("c.txt"), true, window, cx));
+    cx.run_until_parked();
+    let other_editor_active = read(cx);
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("_workbench.openMultiDiffEditor", vec![options], window, cx)));
+    cx.run_until_parked();
+    assert_eq!((shown, other_editor_active, read(cx)), ([true, true], [false, false], [true, true]));
+    std::fs::remove_dir_all(dir).unwrap();
+}
