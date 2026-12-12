@@ -505,16 +505,7 @@ impl TextDocument {
     pub fn word_at(&self, languages: &Languages, line: usize, column: usize) -> Option<Range<usize>> {
         let text = &self.lines[line];
         let column = column.min(text.chars().count());
-        let mut runs: Vec<(usize, usize, String)> = Vec::new();
-        let mut start = 0;
-        for (end, _, language) in self.tokens.line_tokens(&self.lines, line) {
-            let language = language.map_or_else(|| self.language_id.clone(), |language| language.to_string());
-            match runs.last_mut() {
-                Some(run) if run.2 == language => run.1 = end,
-                _ => runs.push((start, end, language)),
-            }
-            start = end;
-        }
+        let runs = self.language_runs(line);
         let offset = text.char_indices().nth(column).map_or(text.len(), |(offset, _)| offset);
         let run = runs.iter().position(|run| offset < run.1).unwrap_or(runs.len() - 1);
         let word_in = |run: usize| {
@@ -525,11 +516,31 @@ impl TextDocument {
         };
         word_in(run).or_else(|| if run > 0 && runs[run].0 == offset { word_in(run - 1) } else { None })
     }
+
+    /// `createScopedLineTokens` over `line`: its runs of one language as (start byte, end byte, language id).
+    pub fn language_runs(&self, line: usize) -> Vec<(usize, usize, String)> {
+        let mut runs: Vec<(usize, usize, String)> = Vec::new();
+        let mut start = 0;
+        for (end, _, language) in self.tokens.line_tokens(&self.lines, line) {
+            let language = language.map_or_else(|| self.language_id.clone(), |language| language.to_string());
+            match runs.last_mut() {
+                Some(run) if run.2 == language => run.1 = end,
+                _ => runs.push((start, end, language)),
+            }
+            start = end;
+        }
+        runs
+    }
 }
 
 /// `getLanguageConfiguration(language).getWordDefinition()`: the language's `wordPattern`, else `DEFAULT_WORD_REGEXP`.
 pub fn word_definition<'a>(languages: &'a Languages, language: &str) -> &'a onig::Regex {
     languages.rules(language).and_then(|rules| rules.word_pattern.as_deref()).unwrap_or(&in_place_replace::DEFAULT_WORD_REGEXP)
+}
+
+/// `word_definition`'s JavaScript source and flags.
+pub fn word_definition_source<'a>(languages: &'a Languages, language: &str) -> (&'a str, &'a str) {
+    languages.rules(language).and_then(|rules| rules.word_pattern_source.as_ref()).map_or((in_place_replace::DEFAULT_WORD_REGEXP_SOURCE, ""), |(pattern, flags)| (pattern, flags))
 }
 
 /// `_wordenize` (textModelSync.impl.ts): the char ranges of the matches of `pattern` in `line`, up to the first
