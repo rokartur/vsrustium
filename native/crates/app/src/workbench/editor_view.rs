@@ -1570,7 +1570,7 @@ impl Workbench {
                     )
                     // testResultsOutput.ts `commonEditorOptions`: `overviewRulerLanes: 0` in a result message's editor.
                     .when(!in_cell && editor.document().scheme != crate::testing::TEST_DATA_SCHEME && self.call_stack_frame(editor).is_none(), |area| area.child(div().debug_selector(move || format!("overview-ruler-{model_id}")).absolute().top_0().right_0().h_full().child(self.overview_ruler(editor).h_full())))
-                    .when(!in_multi_diff, |area| area.child(self.scrollbars_canvas(editor, metrics, cx).absolute().inset_0()))
+                    .when(!in_multi_diff, |area| area.child(self.scrollbars_canvas(editor, metrics, (!inactive && drawn.is_none()).then_some(group), cx).absolute().inset_0()))
                     // contextmenu.ts: a right press on the scrollbar (MouseTargetType.SCROLLBAR) shows the minimap menu.
                     .child(div().absolute().top_0().bottom_0().right_0().w(px(VERTICAL_SCROLLBAR_WIDTH)).on_mouse_down(
                         MouseButton::Right,
@@ -1815,7 +1815,7 @@ impl Workbench {
     fn reveal_scrollbars(&mut self, cx: &mut Context<Self>) {
         self.scrollbars.set_shown(true, Instant::now());
         self.scrollbars.hide_timer = None;
-        if !self.scrollbars.mouse_over && self.scrollbars.drag.is_none() {
+        if !self.scrollbars.mouse_over && !self.scrollbars.edge_hover && self.scrollbars.drag.is_none() {
             self.scrollbars.hide_timer = Some(cx.spawn(async move |workbench, cx| {
                 cx.background_executor().timer(SCROLLBAR_HIDE_TIMEOUT).await;
                 workbench.update(cx, |workbench, cx| workbench.hide_scrollbars(cx)).ok();
@@ -1826,7 +1826,7 @@ impl Workbench {
 
     /// `_hide`: kept while the pointer is over the editor or drags a slider.
     fn hide_scrollbars(&mut self, cx: &mut Context<Self>) {
-        if !self.scrollbars.mouse_over && self.scrollbars.drag.is_none() {
+        if !self.scrollbars.mouse_over && !self.scrollbars.edge_hover && self.scrollbars.drag.is_none() {
             self.scrollbars.set_shown(false, Instant::now());
             self.notify_editor_view(cx);
         }
@@ -1874,7 +1874,8 @@ impl Workbench {
 
     /// The sliders over the overview ruler and along the bottom (scrollbars.css, abstractScrollbar.ts): a press
     /// on a track centers the slider on the pointer, then the slider follows the pointer until release.
-    fn scrollbars_canvas(&self, editor: &OpenEditor, metrics: EditorMetrics, cx: &mut Context<Self>) -> gpui::Canvas<Vec<(Hitbox, Bounds<Pixels>, Axis)>> {
+    /// The active group's vertical track at the window's right edge is noted for the gutter beside it (`edge_track`).
+    fn scrollbars_canvas(&self, editor: &OpenEditor, metrics: EditorMetrics, edge_group: Option<u32>, cx: &mut Context<Self>) -> gpui::Canvas<Vec<(Hitbox, Bounds<Pixels>, Axis)>> {
         let viewport = self.editors.viewport;
         let mut vertical = editor.vertical_scrollbar(viewport);
         let mut horizontal = editor.horizontal_scrollbar(viewport);
@@ -1909,7 +1910,12 @@ impl Workbench {
                 }
                 tracks
             },
-            move |_, tracks, window, _| {
+            move |bounds, tracks, window, cx| {
+                let vertical = bars[0].1;
+                let track = Bounds::new(point(bounds.right() - px(VERTICAL_SCROLLBAR_WIDTH), bounds.top()), size(px(VERTICAL_SCROLLBAR_WIDTH), px(vertical.track)));
+                if let Some(group) = edge_group.filter(|_| window.viewport_size().width - track.right() <= px(super::layout::CARD_MARGIN + 1.5)) {
+                    workbench.update(cx, |workbench, _| workbench.scrollbars.edge_track = vertical.needed.then_some((group, track)));
+                }
                 let mut sliders = Vec::new();
                 for (axis, bar) in bars {
                     let Some((_, track, _)) = tracks.iter().find(|(_, _, track_axis)| *track_axis == axis) else { continue };
@@ -1990,6 +1996,49 @@ impl Workbench {
         let editor = self.editors.active_mut().expect("scrollbars show only with an editor open");
         if set_axis_scroll(editor, drag.axis, drag.state.position_dragged(pointer - drag.pointer), viewport) {
             self.editor_scrolled(cx);
+        }
+    }
+
+    /// modernUI edgeScrollbar.ts (#351424): the floating editor card's right margin at the window's edge, which hands a
+    /// press and a hover beside the active editor's vertical track to that scrollbar.
+    pub(super) fn edge_scrollbar_gutter(&self, left: f32, top: f32, height: f32, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+        div()
+            .id("edge-scrollbar-gutter")
+            .debug_selector(|| "edge-scrollbar-gutter".into())
+            .absolute()
+            .left(px(left))
+            .top(px(top))
+            .w(px(super::layout::CARD_MARGIN))
+            .h(px(height))
+            .on_mouse_move(cx.listener(|workbench, event: &MouseMoveEvent, _, cx| workbench.set_edge_scrollbar_hover(Some(event.position.y), cx)))
+            .on_hover(cx.listener(|workbench, hovered: &bool, _, cx| {
+                if !*hovered {
+                    workbench.set_edge_scrollbar_hover(None, cx);
+                }
+            }))
+            .on_mouse_down(MouseButton::Left, cx.listener(|workbench, event: &MouseDownEvent, _, cx| {
+                let Some(track) = workbench.edge_track_at(event.position.y) else { return };
+                cx.stop_propagation();
+                workbench.press_scrollbar(Axis::Vertical, f32::from(event.position.y - track.top()), f32::from(event.position.y), cx);
+            }))
+    }
+
+    /// The edge track beside `y`, while its group is still the active one with an editor open.
+    fn edge_track_at(&self, y: Pixels) -> Option<Bounds<Pixels>> {
+        let (group, track) = self.scrollbars.edge_track?;
+        (group == self.editors.id && self.editors.active().is_some() && track.top() <= y && y < track.bottom()).then_some(track)
+    }
+
+    /// scrollableElement.ts `_onEdgeHover`: the gutter reveals the scrollbars as the editor itself does.
+    fn set_edge_scrollbar_hover(&mut self, y: Option<Pixels>, cx: &mut Context<Self>) {
+        let over = y.is_some_and(|y| self.edge_track_at(y).is_some());
+        if over == self.scrollbars.edge_hover {
+            return;
+        }
+        self.scrollbars.edge_hover = over;
+        match over {
+            true => self.reveal_scrollbars(cx),
+            false => self.hide_scrollbars(cx),
         }
     }
 
@@ -3558,6 +3607,10 @@ pub(super) struct Scrollbars {
     changed: Option<(Instant, f32)>,
     hide_timer: Option<Task<()>>,
     drag: Option<SliderDrag>,
+    /// modernUI edgeScrollbar.ts: the active group's vertical track, by group, when it ends at the window's right card
+    /// margin, and whether the pointer is over that margin beside it.
+    edge_track: Option<(u32, Bounds<Pixels>)>,
+    edge_hover: bool,
 }
 
 impl Scrollbars {

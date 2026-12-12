@@ -632,3 +632,31 @@ fn the_scrollbars_stay_shown_over_the_minimap_and_the_track(cx: &mut TestAppCont
     assert!(!shown(cx), "the palette over the editor hides them");
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// edgeScrollbar.test.ts (1.150.0, #351424): the floating editor card's margin at the window's right edge reveals the
+/// editor's vertical scrollbar and a press there acts on its track, here jumping toward the end.
+#[gpui::test]
+fn the_window_edge_beside_the_editor_reveals_and_presses_its_vertical_scrollbar(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_with("edge-scrollbar", &["a.txt"], cx);
+    workbench.update(cx, |workbench, _| {
+        let text: String = (1..=300).map(|line| format!("line {line}\n")).collect();
+        let edit = (Position::new(0, 0), Position::new(1, 11), text, false);
+        workbench.editors.active_mut().unwrap().execute_edits(vec![edit], None, crate::editor::EditReason::Unknown("test"));
+    });
+    cx.run_until_parked();
+    workbench.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    let gutter = cx.debug_bounds("edge-scrollbar-gutter").expect("the editor card meets the window's right edge");
+    let bounds = workbench.read_with(cx, |workbench, _| workbench.text_area_bounds.get());
+    let shown = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.scrollbars.shown);
+    let edge = point(gutter.right() - px(1.), px(bounds.bottom() - 20.));
+    cx.simulate_mouse_move(point(px(bounds.left() - 20.), px(bounds.top() + 100.)), None, gpui::Modifiers::none());
+    assert!(!shown(cx), "away from the editor they hide");
+    cx.simulate_mouse_move(edge, None, gpui::Modifiers::none());
+    assert!(shown(cx), "the edge beside the track reveals them");
+    cx.simulate_mouse_down(edge, MouseButton::Left, gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert!(workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().scroll.top) > 0., "a press beside the track scrolls toward it");
+    cx.simulate_mouse_up(edge, MouseButton::Left, gpui::Modifiers::none());
+    std::fs::remove_dir_all(dir).unwrap();
+}
