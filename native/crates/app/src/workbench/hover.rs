@@ -699,7 +699,7 @@ impl Workbench {
                         div()
                             .id("configure-preview-mode")
                             .cursor_pointer()
-                            .child(gpui::svg().external_path(gear.to_string_lossy().into_owned()).size(px(FONT_SIZE)).text_color(self.color("textLink.foreground")))
+                            .child(gpui::svg().external_path(gear.to_string_lossy().into_owned()).size(px(FONT_SIZE)).text_color(self.hover_link_color("textLink.foreground")))
                             .on_click(cx.listener(|workbench, _, window, cx| {
                                 workbench.dismiss_hover(cx);
                                 workbench.execute_command("workbench.action.openSettings", vec![serde_json::json!("workbench.editor.enablePreview")], window, cx);
@@ -736,7 +736,7 @@ impl Workbench {
                 span.focused = true;
             }
         }
-        let style = MarkdownStyle { font_size: FONT_SIZE, line_height: LINE_HEIGHT, foreground: self.foreground_or("editorHoverWidget.foreground"), action_handler: Some(Self::open_hover_link), code_foreground: None, code_background: Some(self.color("textCodeBlock.background")), selectable: false, code_font: None };
+        let style = MarkdownStyle { font_size: FONT_SIZE, line_height: LINE_HEIGHT, foreground: self.foreground_or("editorHoverWidget.foreground"), link_foreground: self.hover_link_color("textLink.foreground"), action_handler: Some(Self::open_hover_link), code_foreground: None, code_background: Some(self.color("textCodeBlock.background")), selectable: false, code_font: None };
         let measured = hover.measured.clone();
         let measure = canvas(
             move |bounds, window, cx| {
@@ -762,7 +762,7 @@ impl Workbench {
             .debug_selector(|| "hover-policy-action".into())
             .mr(px(16.))
             .cursor_pointer()
-            .text_color(self.color("textLink.foreground"))
+            .text_color(self.hover_link_color("textLink.foreground"))
             .child(POLICY_ACTION)
             .on_click(cx.listener(|workbench, _, window, cx| {
                 workbench.dismiss_hover(cx);

@@ -19,6 +19,7 @@ pub(super) struct MarkdownStyle {
     pub font_size: f32,
     pub line_height: f32,
     pub foreground: Rgba,
+    pub link_foreground: Rgba,
     /// `MarkdownRenderOptions.actionHandler`: what a link click does in place of `open_markdown_link`.
     pub action_handler: Option<fn(&mut Workbench, &str, &mut Window, &mut Context<Workbench>)>,
     /// A `code` span's color, the text's when none.
@@ -145,10 +146,10 @@ impl Workbench {
     }
 
     /// A paragraph's runs: bold, italic, strikethrough, `code` in the editor font with the style's code colors,
-    /// links in `textLink.foreground` that open on click, a focused one in a 1px `focusBorder` outline.
+    /// links in the style's link color that open on click, a focused one in a 1px `focusBorder` outline.
     /// `joined`: the text goes on in the row of the one before it.
     fn markdown_text(&self, id: &str, inline: &Inline, style: MarkdownStyle, joined: bool, cx: &mut Context<Self>) -> AnyElement {
-        let link_color = self.color("textLink.foreground");
+        let link_color = style.link_foreground;
         let mut runs = Vec::new();
         let mut links = Vec::new();
         let mut offset = 0;

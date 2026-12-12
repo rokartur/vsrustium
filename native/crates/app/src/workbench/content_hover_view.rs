@@ -405,7 +405,7 @@ impl Workbench {
         if let Some(details) = details {
             message = message.child(details.opacity(0.6).pl(px(6.)));
         }
-        let link = self.color("textLink.foreground");
+        let link = self.hover_link_color("textLink.foreground");
         for (related_index, related) in marker.related_information.as_array().into_iter().flatten().enumerate() {
             let resource = super::host_requests::uri_parts(&related["resource"]).ok().map(|(scheme, path)| crate::editor::uri_string(scheme, &path));
             let basename = resource.as_deref().and_then(|uri| uri.rsplit('/').next()).unwrap_or_default().to_string();
@@ -437,7 +437,7 @@ impl Workbench {
 
     /// markdownHoverParticipant.ts `renderMarkdown`: each non-empty markdown string in its own `.hover-contents`.
     fn markdown_hover_row(&self, contents: &[Value], index: usize, focused_link: Option<usize>, max_width: f32, model_language: &str, font: EditorFont, cx: &mut Context<Self>) -> (Div, String) {
-        let style = MarkdownStyle { font_size: font.size, line_height: font.line_height, foreground: self.foreground_or("editorHoverWidget.foreground"), action_handler: None, code_foreground: None, code_background: Some(self.color("textCodeBlock.background")), selectable: false, code_font: Some(font) };
+        let style = MarkdownStyle { font_size: font.size, line_height: font.line_height, foreground: self.foreground_or("editorHoverWidget.foreground"), link_foreground: self.hover_link_color("textLink.foreground"), action_handler: None, code_foreground: None, code_background: Some(self.color("textCodeBlock.background")), selectable: false, code_font: Some(font) };
         let mut row = div().min_w_0().flex().flex_col();
         let mut texts = Vec::new();
         let mut links_before = 0;
@@ -553,7 +553,7 @@ impl Workbench {
                 .whitespace_nowrap()
                 .overflow_hidden()
                 .text_ellipsis()
-                .text_color(self.color("textLink.foreground"))
+                .text_color(self.hover_link_color("textLink.foreground"))
                 .child(label)
                 .when(stop == Some(PartStop::ViewProblem), |action| action.child(self.focus_outline()))
                 .on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| {
@@ -575,7 +575,7 @@ impl Workbench {
                         .mr(px(16.))
                         .cursor_pointer()
                         .whitespace_nowrap()
-                        .text_color(self.color("textLink.foreground"))
+                        .text_color(self.hover_link_color("textLink.foreground"))
                         .child(measure)
                         .child(label)
                         .when(stop == Some(PartStop::QuickFix), |action| action.child(self.focus_outline()))

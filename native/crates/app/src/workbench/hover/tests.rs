@@ -1010,3 +1010,20 @@ fn a_git_history_item_tooltip_keeps_its_stats_and_commands() {
     let links: Vec<_> = super::link_spans(&mut blocks).into_iter().filter_map(|spans| spans[0].link.clone()).collect();
     assert_eq!(links, ["mailto:ana@example.com", "command:git.viewCommit?%5B%5D", "https://github.com/o/r/commit/abc1234"]);
 }
+
+/// hoverLinkColors.test.ts and colorThemeData.test.ts "hover link color" (1.150.0, #350545): no theme defines
+/// `editorHoverWidget.linkForeground`, so hover links keep the text link colors until the user sets it.
+#[gpui::test]
+fn hover_links_take_the_hover_link_color_only_when_it_is_set(cx: &mut TestAppContext) {
+    let (workbench, cx) = open_workbench("hover-link-color", cx);
+    let colors = workbench.update(cx, |workbench, _| {
+        let mut colors = Vec::new();
+        for customizations in [serde_json::json!({ "textLink.foreground": "#123456", "textLink.activeForeground": "#654321" }), serde_json::json!({ "textLink.foreground": "#123456", "editorHoverWidget.linkForeground": "#abcdef" })] {
+            workbench.theme.set_customizations(&customizations, &serde_json::json!({}));
+            colors.push([workbench.hover_link_color("textLink.foreground"), workbench.hover_link_color("textLink.activeForeground"), workbench.color("textLink.foreground")]);
+        }
+        colors
+    });
+    let rgb = gpui::rgb;
+    assert_eq!(colors, [[rgb(0x123456), rgb(0x654321), rgb(0x123456)], [rgb(0xabcdef), rgb(0xabcdef), rgb(0x123456)]]);
+}

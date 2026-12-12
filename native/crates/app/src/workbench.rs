@@ -1366,6 +1366,12 @@ impl Workbench {
         self.theme.color(key).unwrap_or(transparent_black().into())
     }
 
+    /// `var(--vscode-editorHoverWidget-linkForeground, var(--vscode-<fallback>))`: a link's color in hovers, messages
+    /// and parameter hints (hover.css, messageController.css, parameterHints.css).
+    fn hover_link_color(&self, fallback: &str) -> Rgba {
+        self.theme.color("editorHoverWidget.linkForeground").unwrap_or_else(|| self.color(fallback))
+    }
+
     /// A foreground key with no color inherits, as CSS `color` does; every part here inherits `foreground`.
     fn foreground_or(&self, key: &str) -> Rgba {
         self.theme.color(key).unwrap_or(self.color("foreground"))
