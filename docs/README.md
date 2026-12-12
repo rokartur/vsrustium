@@ -92,7 +92,7 @@ A model knows the stock library. The port uses a fork, a pin or only a part of i
 | Bun | The extension host runs on Bun 1.4.5, not Node. Each difference is a patch in `port/patches`, gated on `process.versions.bun`. `--node` is the control. | [extension-host.md](extension-host.md); `port/notes.md`, "Bun (1.4.5) as the extension host runtime" |
 | libghostty-vt | The terminal screen, from a fork of libghostty-rs pinned by commit in `native/crates/ghostty_vt/Cargo.toml`. It needs Zig 0.17 to build. Its key encoder is not used. | [terminal.md](terminal.md) |
 | Web views | No wry. Each OS has its own: WKWebView, WebKitGTK, WebView2. | [webviews.md](webviews.md) |
-| Oniguruma | TextMate grammars run on `onig`, not on the `regex` crate: the grammars need its syntax. | [editor.md](editor.md) |
+| Oniguruma | TextMate grammars run on `onig`, not on the `regex` crate: the grammars need its syntax. `onig` is a copy in `native/vendor/onig` where a search error, such as the backtracking retry limit, reads as no match instead of a panic. | [editor.md](editor.md); `native/vendor/README.md` |
 | SQLite | `rusqlite`, reading and writing upstream's `state.vscdb` format. | [settings-and-storage.md](settings-and-storage.md) |
 
 ## Write a document
