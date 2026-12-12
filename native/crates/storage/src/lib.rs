@@ -74,6 +74,17 @@ impl Storage {
         self.check(result, "updateItems()");
     }
 
+    /// The database file; `None` for a storage in memory.
+    pub fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
+    }
+
+    /// The cache takes a value that another window's `Storage` of the same file already wrote (storage.ts
+    /// `onDidChangeValue` of another window).
+    pub fn take_written(&mut self, key: &str, value: String) {
+        self.items.insert(key.to_owned(), value);
+    }
+
     /// Rereads the cache from the file, which another process may have written.
     pub fn refresh(&mut self) {
         self.items = self.stored_items();

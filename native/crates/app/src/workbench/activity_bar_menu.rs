@@ -3,9 +3,12 @@
 //! `getActivityBarContextMenuActions`.
 
 use std::collections::HashMap;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
 
 use gpui::{App, AppContext, Bounds, Context, Div, DragMoveEvent, InteractiveElement, MouseButton, MouseDownEvent, ParentElement, Pixels, Point, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px};
 use serde_json::{Value, json};
+use storage::Storage;
 
 use super::Workbench;
 use super::layout::Part;
@@ -188,14 +191,35 @@ impl Workbench {
         order.into_iter().map(|index| items[index].take().expect("each item once")).collect()
     }
 
-    /// paneCompositeBar.ts `saveCachedViewContainers`: the bar's items in order with their pinned state.
-    /// The window's own pinned view containers stay in the workspace (`setStoredPinnedViewContainersValue`).
-    fn save_bar_items(&mut self, part: Part, ids: &[&str], unpinned: &[String]) {
-        let stored: Vec<_> = ids.iter().map(|id| json!({ "id": id, "pinned": !unpinned.iter().any(|other| other == id), "visible": true })).collect();
+    /// paneCompositeBar.ts `saveCachedViewContainers`: the bar's items in order with their pinned state. A stored item
+    /// of a container no bar has, as an extension's before the host registers it, keeps its entry after the item it
+    /// followed. The window's own pinned view containers stay in the workspace (`setStoredPinnedViewContainersValue`);
+    /// otherwise the other windows on the same profile storage follow the change (`onDidChangeValue`).
+    fn save_bar_items(&mut self, part: Part, ids: &[&str], unpinned: &[String], cx: &mut App) {
+        let in_other_bars: Vec<&str> = [Part::SideBar, Part::Panel, Part::AuxiliaryBar].into_iter().filter(|other| *other != part).flat_map(|other| self.bar_items(other)).map(|(id, _)| id).collect();
+        let mut kept: Vec<(Option<String>, Value)> = Vec::new();
+        let mut previous = None;
+        for item in self.stored_bar_items(part) {
+            let Some(id) = item["id"].as_str().map(str::to_owned) else { continue };
+            if ids.contains(&id.as_str()) {
+                previous = Some(id);
+            } else if !in_other_bars.contains(&id.as_str()) {
+                kept.push((previous.clone(), item));
+            }
+        }
+        let mut stored: Vec<Value> = kept.iter().filter(|(after, _)| after.is_none()).map(|(_, item)| item.clone()).collect();
+        for id in ids {
+            stored.push(json!({ "id": id, "pinned": !unpinned.iter().any(|other| other == id), "visible": true }));
+            stored.extend(kept.iter().filter(|(after, _)| after.as_deref() == Some(*id)).map(|(_, item)| item.clone()));
+        }
+        let value = json!(stored).to_string();
         let mut workspace = self.workspace_storage.lock().unwrap();
-        match workspace.get(pinned_key(part)).is_some() {
-            true => workspace.set(pinned_key(part), json!(stored).to_string()),
-            false => self.profile_storage.lock().unwrap().set(pinned_key(part), json!(stored).to_string()),
+        if workspace.get(pinned_key(part)).is_some() {
+            workspace.set(pinned_key(part), value);
+        } else {
+            self.profile_storage.lock().unwrap().set(pinned_key(part), value.clone());
+            let storage = self.profile_storage.clone();
+            cx.defer(move |cx| follow_profile_storage_write(&storage, pinned_key(part), value, cx));
         }
         drop(workspace);
         self.named_layout_pinned_view_containers_changed();
@@ -209,7 +233,7 @@ impl Workbench {
         if self.container_location(container) != part {
             self.move_view_container(container, part, window, cx);
             let Some((target, before)) = target else { return };
-            self.place_bar_item(part, id, target, before);
+            self.place_bar_item(part, id, target, before, cx);
             return cx.notify();
         }
         let Some((target, before)) = target else { return };
@@ -228,18 +252,18 @@ impl Workbench {
             // `CompositeBarModel.move`: a moved composite gets pinned.
             let mut unpinned = self.unpinned_containers(part);
             unpinned.retain(|other| other != id);
-            self.save_bar_items(part, &ids, &unpinned);
+            self.save_bar_items(part, &ids, &unpinned, cx);
         }
         self.open_bar_composite(id, part, window, cx);
         self.focus_pane_composite(part, window, cx);
     }
 
     /// `getTargetIndex`: `id` goes into `part`'s stored bar order before or after `target`.
-    pub(super) fn place_bar_item(&mut self, part: Part, id: &'static str, target: &'static str, before: bool) {
+    pub(super) fn place_bar_item(&mut self, part: Part, id: &'static str, target: &'static str, before: bool, cx: &mut App) {
         let mut ids: Vec<_> = self.bar_items(part).into_iter().map(|(item, _)| item).filter(|item| *item != id).collect();
         let index = ids.iter().position(|item| *item == target).map_or(ids.len(), |index| index + usize::from(!before));
         ids.insert(index, id);
-        self.save_bar_items(part, &ids, &self.unpinned_containers(part));
+        self.save_bar_items(part, &ids, &self.unpinned_containers(part), cx);
     }
 
     /// viewDescriptorService.ts `getViewContainerBadgeEnablementState`.
@@ -690,7 +714,7 @@ impl Workbench {
             false => unpinned.retain(|other| other != id),
         }
         let ids: Vec<_> = items.iter().map(|(container, _)| *container).collect();
-        self.save_bar_items(part, &ids, &unpinned);
+        self.save_bar_items(part, &ids, &unpinned, cx);
         if !was_pinned && open_on_pin {
             self.open_bar_composite(id, part, window, cx);
         }
@@ -734,6 +758,25 @@ impl Workbench {
             SideBarView::Contributed(id) | SideBarView::Generated(id) => Some(id),
             view => VIEW_CONTAINERS.into_iter().find(|container| container.4 == Some(view)).map(|container| container.3),
         }
+    }
+}
+
+/// storage.ts `onDidChangeValue` of `StorageScope.PROFILE` in the other windows: a window whose profile storage is the
+/// same file takes the written value and draws its bars again.
+fn follow_profile_storage_write(storage: &Arc<Mutex<Storage>>, key: &'static str, value: String, cx: &mut App) {
+    let Some(path) = storage.lock().unwrap().path().map(Path::to_path_buf) else { return };
+    for handle in cx.windows().into_iter().filter_map(|handle| handle.downcast::<Workbench>()) {
+        let _ = handle.update(cx, |workbench, _, cx| {
+            if Arc::ptr_eq(&workbench.profile_storage, storage) {
+                return;
+            }
+            let mut other = workbench.profile_storage.lock().unwrap();
+            if other.path() == Some(path.as_path()) {
+                other.take_written(key, value.clone());
+                drop(other);
+                cx.notify();
+            }
+        });
     }
 }
 
@@ -810,5 +853,56 @@ mod tests {
             });
         }
         assert_eq!(right_click_activity_bar(&workbench, cx)[0], ("Explorer".to_owned(), false, true, Some(keys[0].to_owned())), "the last pinned container stays");
+    }
+
+    fn window_on_profile_storage(cx: &mut TestAppContext, file: &Path) -> gpui::WindowHandle<Workbench> {
+        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+        let file = file.to_owned();
+        cx.add_window(|_, cx| {
+            let mut workbench = Workbench::new(theme, app_root, None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx);
+            let storage = Arc::new(Mutex::new(Storage::open(&file)));
+            workbench.restore_profile_state(storage.clone(), storage);
+            workbench
+        })
+    }
+
+    /// activitybarPart.test.ts 'a bar follows changes of its pinned view containers before extensions are registered':
+    /// a window follows the pinned view containers another window saves (paneCompositeBar.ts `onDidChangeValue`).
+    #[gpui::test]
+    fn a_bar_follows_the_pinned_view_containers_another_window_saves(cx: &mut TestAppContext) {
+        let dir = std::env::temp_dir().join(format!("rscode-pinned-other-window-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("state.vscdb");
+        let (first, second) = (window_on_profile_storage(cx, &file), window_on_profile_storage(cx, &file));
+        cx.run_until_parked();
+        first.update(cx, |workbench, window, cx| workbench.toggle_container_pinned("workbench.view.search", super::Part::SideBar, true, window, cx)).unwrap();
+        cx.run_until_parked();
+        let unpinned = second.update(cx, |workbench, _, _| workbench.unpinned_containers(super::Part::SideBar)).unwrap();
+        assert_eq!(unpinned, ["workbench.view.search"]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// activitybarPart.test.ts 'a bar keeps showing the view container of an extension when the pinned view containers
+    /// change before extensions are registered': a save keeps the stored entry of a container the bar does not have yet,
+    /// in its place.
+    #[gpui::test]
+    fn a_save_keeps_the_stored_view_container_of_an_unregistered_extension(cx: &mut TestAppContext) {
+        let (workbench, cx) = cx.add_window_view(|_, cx| {
+            let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+            let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+            let mut workbench = Workbench::new(theme, app_root, None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx);
+            let storage = Arc::new(Mutex::new(Storage::in_memory()));
+            let extension = serde_json::json!([{ "id": "workbench.view.explorer", "pinned": true, "visible": true }, { "id": "workbench.view.extension.test", "pinned": false, "visible": true }]);
+            storage.lock().unwrap().set("workbench.activity.pinnedViewlets2", extension.to_string());
+            workbench.restore_profile_state(storage.clone(), storage);
+            workbench
+        });
+        workbench.update_in(cx, |workbench, window, cx| workbench.toggle_container_pinned("workbench.view.search", super::Part::SideBar, true, window, cx));
+        let stored = workbench.read_with(cx, |workbench, _| workbench.profile_storage.lock().unwrap().get("workbench.activity.pinnedViewlets2").map(str::to_owned).unwrap());
+        let stored: Vec<serde_json::Value> = serde_json::from_str(&stored).unwrap();
+        let ids: Vec<_> = stored.iter().map(|item| (item["id"].as_str().unwrap(), item["pinned"].as_bool().unwrap())).collect();
+        assert_eq!(&ids[..3], [("workbench.view.explorer", true), ("workbench.view.extension.test", false), ("workbench.view.search", false)]);
     }
 }

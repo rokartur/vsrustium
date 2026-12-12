@@ -315,7 +315,7 @@ impl Workbench {
         }
         let container = self.move_view_to_location(view, part, cx);
         if let Some((target, before)) = target {
-            self.place_bar_item(part, container, target, before);
+            self.place_bar_item(part, container, target, before, cx);
         }
         self.open_view_container_of(container, view, cx);
     }
