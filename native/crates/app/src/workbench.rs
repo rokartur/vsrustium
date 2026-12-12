@@ -308,7 +308,7 @@ use config::service::Settings;
 use config::workspace::Workspace;
 use storage::Storage;
 
-use gpui::{ClickEvent, Context, Div, DragMoveEvent, ExternalPaths, FocusHandle, FontFeatures, FontWeight, MouseButton, MouseDownEvent, Rgba, Stateful, Task, Window, div, prelude::*, px, rgb, svg, transparent_black};
+use gpui::{ClickEvent, Context, Div, DragMoveEvent, ExternalPaths, FocusHandle, FontFeatures, FontWeight, MouseButton, MouseDownEvent, Rgba, Stateful, Task, Window, canvas, div, point, prelude::*, px, rgb, svg, transparent_black};
 use serde_json::Value;
 
 use crate::commands::Commands;
@@ -2299,7 +2299,7 @@ impl Workbench {
             .flex()
             .justify_between()
             .items_center()
-            .px(px(if self.compact_density() { 8. } else { 12. }))
+            .px(px(self.status_bar_inline_inset()))
             // floatingPanels.css `.matches-shell-background`: the items center in the bar and the gap above it.
             .when(matches_shell, |bar| bar.pb(px(4.)))
             .bg(background)
@@ -2314,7 +2314,23 @@ impl Workbench {
             })
             .child(self.status_bar_side(left).h(px(height - 4.)))
             .child(self.status_bar_side(right).h(px(height - 4.)))
+            .children(self.status_bar_edge_corners(matches_shell, window).map(|corners| status_bar_edge_corner_masks(corners, background)))
             .when(moving, |bar| bar.child(transition::next_frame()))
+    }
+
+    /// modernUI statusBar.css (#350562, #350674): on macOS, with the activity bar at the top or bottom, the edge items'
+    /// window-facing bottom corners are concentric with the window's: the window radius less its border and the bar's
+    /// insets, `cornerRadius.small` at least.
+    fn status_bar_edge_corners(&self, matches_shell: bool, window: &Window) -> Option<EdgeCorners> {
+        if !cfg!(target_os = "macos") || window.is_fullscreen() || self.compact_activity_bar_location().is_none() {
+            return None;
+        }
+        let border = if self.theme.color("window.activeBorder").is_some() { 1. } else { 0. };
+        let frame = if is_tahoe_or_newer() { 16. } else { 10. } - border;
+        // floatingPanels.css `--modern-ui-statusbar-block-end-inset`: 2px, and half the 4px gap above a bar in the shell's color.
+        let block_end = if matches_shell { 4. } else { 2. };
+        let inline = self.status_bar_inline_inset();
+        Some(EdgeCorners { inline, block_end, radii: (f32::max(4., frame - inline), f32::max(4., frame - block_end)) })
     }
 
     /// statusbarPart.ts `isPaintedWithShellBackground`: the bar, made opaque over the shell, is the shell's color; compact
@@ -2363,6 +2379,47 @@ impl Workbench {
             .justify_center()
             .child(style(icon.size(px(icon_size))))
     }
+}
+
+/// The elliptical bottom corners of the first and the last status bar item: the bar's color over what lies outside the
+/// quarter ellipse at each bottom corner of the bar's items, which start and end at the bar's insets. gpui's quads round
+/// corners circularly; its paths draw the arc.
+fn status_bar_edge_corner_masks(corners: EdgeCorners, background: Rgba) -> impl IntoElement {
+    let masks = canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            let (rx, ry) = (px(corners.radii.0), px(corners.radii.1));
+            let bottom = bounds.bottom();
+            for (edge, inward) in [(bounds.left(), rx), (bounds.right(), -rx)] {
+                let mut path = gpui::PathBuilder::fill();
+                path.move_to(point(edge, bottom - ry));
+                path.line_to(point(edge, bottom));
+                path.line_to(point(edge + inward, bottom));
+                path.arc_to(point(rx, ry), px(0.), false, inward > px(0.), point(edge, bottom - ry));
+                path.close();
+                if let Ok(path) = path.build() {
+                    window.paint_path(path, background);
+                }
+            }
+        },
+    )
+    .size_full();
+    div()
+        .debug_selector(|| "status-bar-edge-corners".into())
+        .absolute()
+        .top_0()
+        .bottom(px(corners.block_end))
+        .left(px(corners.inline))
+        .right(px(corners.inline))
+        .child(masks)
+}
+
+/// The status bar's edge items' bottom corners: the bar's insets around them and the corners' horizontal and vertical radii.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct EdgeCorners {
+    inline: f32,
+    block_end: f32,
+    radii: (f32, f32),
 }
 
 fn show_command_center_context_menu(workbench: &mut Workbench, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Workbench>) {
@@ -2468,6 +2525,35 @@ mod tests {
         assert_eq!(theme_colors, [0xeeeeee, 0x222222, 0x555555, 0x3b3b3b, 0x3b3b3b].map(gpui::rgb));
         let modern = read(json!({ "sideBar.background": "#EEEEEE", "sideBar.foreground": "#222222", "surface.border": "#555555", "modernSideBar.background": "#123456", "modernSideBar.foreground": "#FFFFFF", "modernSideBar.border": "#345678" }), cx);
         assert_eq!(modern, [0x123456, 0xffffff, 0x345678, 0x3b3b3b, 0x3b3b3b].map(gpui::rgb));
+    }
+
+    /// modernUI.contribution.test.ts "updates status bar edge corners when the activity bar position changes" (#350674):
+    /// with the activity bar at the top or bottom the edge items' bottom corners are concentric with the window's,
+    /// 12px by 14px on macOS 26; beside it or without it they keep the small radius.
+    #[gpui::test]
+    fn status_bar_edge_corners_follow_the_activity_bar_location(cx: &mut TestAppContext) {
+        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../port/fixtures/workspace");
+        let host = HostSync::new(std::sync::mpsc::channel().0);
+        let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), Some(Workspace::folder(folder)), Languages::new(&[]), crate::default_settings(), host, cx));
+        let user = std::env::temp_dir().join(format!("rscode-{}-{}", crate::test_name(), std::process::id())).join("User");
+        workbench.update(cx, |workbench, _| {
+            workbench.settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), user, None)));
+        });
+        let mut corners = Vec::new();
+        for location in ["top", "default", "hidden", "bottom"] {
+            workbench.update(cx, |workbench, cx| {
+                workbench.update_setting("workbench.activityBar.location", json!(location));
+                cx.notify();
+            });
+            cx.run_until_parked();
+            let radii = workbench.update_in(cx, |workbench, window, _| workbench.status_bar_edge_corners(false, window).map(|corners| corners.radii));
+            corners.push((radii, cx.debug_bounds("status-bar-edge-corners").is_some()));
+        }
+        let frame = if super::is_tahoe_or_newer() { 16. } else { 10. };
+        let concentric = cfg!(target_os = "macos").then_some((frame - 4., frame - 2.));
+        assert_eq!(corners, [(concentric, concentric.is_some()), (None, false), (None, false), (concentric, concentric.is_some())]);
     }
 
     /// A root of another scheme is read through the host thread's providers when the Explorer draws it; with no

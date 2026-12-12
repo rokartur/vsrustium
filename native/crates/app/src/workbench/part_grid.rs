@@ -444,6 +444,19 @@ impl Workbench {
         if self.compact_density() { 26. } else { 28. }
     }
 
+    /// floatingPanels.css `--modern-ui-statusbar-inline-inset`: 12px beside the activity bar, 8px beside a compact
+    /// one or in compact density, 4px without an activity bar or with a compact one in compact density.
+    pub(super) fn status_bar_inline_inset(&self) -> f32 {
+        if !self.is_part_visible(Part::ActivityBar) {
+            return 4.;
+        }
+        match (self.compact_density(), self.setting("workbench.activityBar.compact") == true) {
+            (true, true) => 4.,
+            (false, false) => 12.,
+            _ => 8.,
+        }
+    }
+
     /// modernUI padding.css: a pane's list rows sit 4px in from its edges, 2px in compact density.
     pub(super) fn pane_row_inset(&self) -> f32 {
         if self.compact_density() { 2. } else { 4. }
