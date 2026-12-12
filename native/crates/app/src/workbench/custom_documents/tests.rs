@@ -488,7 +488,7 @@ fn a_custom_editor_s_when_clause_hides_it_from_the_resolver(cx: &mut TestAppCont
     let _ = std::fs::remove_dir_all(dir);
 }
 
-/// The Markdown Editor's `when` is `isEditContextSupported`, which only WebView2's Chromium pages have.
+/// The Markdown Editor's `when` is `isEditContextSupported`: WebView2 has EditContext, WebKit gets `edit_context.js`.
 #[gpui::test]
 fn the_markdown_custom_editor_needs_edit_context(cx: &mut TestAppContext) {
     let dir = scratch();
@@ -499,7 +499,7 @@ fn the_markdown_custom_editor_needs_edit_context(cx: &mut TestAppContext) {
         workbench.extensions = vec![markdown];
         workbench.resource_editors("file", &readme, false).into_iter().any(|(id, ..)| id == "vscode.markdown.editor")
     });
-    assert_eq!(offered, crate::webview::EDIT_CONTEXT_SUPPORTED);
+    assert!(offered, "Markdown Editor is offered for a .md file");
     let _ = std::fs::remove_dir_all(dir);
 }
 
