@@ -569,3 +569,30 @@ fn a_custom_editor_of_text_restores_on_restart(cx: &mut TestAppContext) {
     assert_eq!(restorable(cx), [true, false]);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// A moved custom text editor reopens in a new webview (`CustomEditorInput.rename`), which keeps the provider's first
+/// messages until it loads, as the first webview did (customEditor.test.ts "Should update custom editor on file move").
+#[gpui::test]
+fn a_moved_custom_text_editor_keeps_the_messages_posted_before_its_new_webview_loads(cx: &mut TestAppContext) {
+    let dir = scratch();
+    std::fs::write(dir.join("folder/b.txt"), "b").unwrap();
+    let (workbench, receiver, cx) = open(cx, &dir);
+    let extension = json!({ "id": "port.test", "location": { "scheme": "file", "path": "/ext" } });
+    let text_args = [extension, json!("test.text"), json!({}), json!({}), json!(false)];
+    let (source, target) = (dir.join("folder/b.txt"), dir.join("folder/y.txt"));
+    workbench.update_in(cx, |workbench, window, cx| {
+        drop(workbench.handle_custom_editors_request("$registerTextEditorProvider", &text_args, window, cx));
+        drop(workbench.open_with_resolver(&Uri::file(&source.to_string_lossy()).to_json(), Some("test.text"), json!({ "pinned": true }), window, cx));
+    });
+    cx.run_until_parked();
+    answer(next(&receiver, "$resolveCustomEditor"), Value::Null, cx);
+    // The first webview loaded and sent what was posted before.
+    workbench.update(cx, |workbench, _| workbench.webview_panels.panels[0].first_load_messages = None);
+    std::fs::rename(&source, &target).unwrap();
+    let pair = json!([{ "source": Uri::file(&source.to_string_lossy()).to_json(), "target": Uri::file(&target.to_string_lossy()).to_json() }]);
+    workbench.update(cx, |workbench, cx| workbench.models_after_file_operation(2, &pair, cx));
+    let handle = workbench.read_with(cx, |workbench, _| workbench.webview_panels.panels[0].handle.clone());
+    let posted = workbench.update_in(cx, |workbench, window, cx| workbench.handle_webview_request("$postMessage", &[json!(handle), json!("{}")], window, cx));
+    assert!(matches!(posted, Outcome::Ready(Ok(Value::Bool(true)))));
+    let _ = std::fs::remove_dir_all(dir);
+}

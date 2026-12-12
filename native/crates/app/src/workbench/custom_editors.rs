@@ -1244,6 +1244,7 @@ impl Workbench {
                     custom.resolved = false;
                     custom.navigation = Navigation::None;
                     panel.webview = None;
+                    panel.first_load_messages = Some(Vec::new());
                     panel.html.clear();
                     panel.state = Value::Null;
                     self.host.send("ExtHostWebviewPanels", "$onDidDisposeWebviewPanel", vec![json!(old_handle)]);

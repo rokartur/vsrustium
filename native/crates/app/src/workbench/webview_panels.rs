@@ -73,7 +73,7 @@ pub(super) struct WebviewPanel {
     /// Created when the editor first shows; released while hidden unless `retainContextWhenHidden`.
     pub(super) webview: Option<Webview>,
     /// overlayWebview.ts `_firstLoadPendingMessages`: the messages posted before the first webview was made.
-    first_load_messages: Option<Vec<Value>>,
+    pub(super) first_load_messages: Option<Vec<Value>>,
     pub(super) custom: Option<CustomEditor>,
     /// A custom text editor's tab, by model id: each editor of the resource has a webview of its own
     /// (`supportsMultipleEditorsPerDocument`).
