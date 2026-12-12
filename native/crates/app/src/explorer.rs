@@ -1361,6 +1361,25 @@ mod tests {
         std::fs::remove_dir_all(user).unwrap();
     }
 
+    /// explorerFilesFilter.test.ts (1.150.0 #352205): exclude patterns and exceptions match with the disk's casing,
+    /// case-insensitively off Linux.
+    #[test]
+    fn matches_exclude_patterns_and_exceptions_using_the_disk_casing() {
+        let root = std::env::temp_dir().join(format!("explorer-filter-case-test-{}", std::process::id()));
+        for dir in ["foo", "Folder", "Favorite", "other"] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        let user = root.with_extension("user");
+        std::fs::create_dir_all(&user).unwrap();
+        let settings = Arc::new(Mutex::new(Settings::load(config::registry::Registry::with_extensions(&[]), user.clone(), None)));
+        settings.lock().unwrap().update_value_derived("files.exclude", Some(&json!({ "F*": true, "!FAVORITE": true }))).unwrap();
+        let tree = FileTree::new(Workspace::folder(root.clone()), settings);
+        let shown: Vec<String> = names(&tree).into_iter().map(|(name, _)| name).collect();
+        let expected = if cfg!(target_os = "linux") { ["foo", "other"] } else { ["Favorite", "other"] };
+        assert_eq!(shown, expected);
+        std::fs::remove_dir_all(root).unwrap();
+        std::fs::remove_dir_all(user).unwrap();
+    }
     #[test]
     fn restores_the_stored_view_state() {
         let root = std::env::temp_dir().join(format!("explorer-view-state-test-{}", std::process::id()));

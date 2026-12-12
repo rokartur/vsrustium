@@ -454,10 +454,10 @@ pub fn get_exclude_exceptions(expression: &serde_json::Map<String, Value>) -> Ve
 }
 
 /// The version control folders exceptions do not look into, unless an exception names the folder.
-pub fn get_folders_skipped_by_exclude_exceptions(exceptions: &[String]) -> Vec<String> {
+pub fn get_folders_skipped_by_exclude_exceptions(exceptions: &[String], ignore_case: bool) -> Vec<String> {
     let named: HashSet<String> = exceptions
         .iter()
-        .flat_map(|exception| expand_braces(exception))
+        .flat_map(|exception| expand_braces(&if ignore_case { exception.to_lowercase() } else { exception.clone() }))
         .flat_map(|pattern| split_glob_aware(&pattern, GLOB_SPLIT))
         .collect();
     VERSION_CONTROL_FOLDERS.iter().filter(|folder| !named.contains(**folder)).map(|folder| folder.to_string()).collect()
@@ -489,6 +489,7 @@ pub struct ExcludeExpression {
     matches_exception: Glob,
     exception_segments: Vec<Vec<Segment>>,
     skipped_folders: HashSet<String>,
+    ignore_case: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -510,8 +511,8 @@ pub fn parse_exclude_expression(expression: &serde_json::Map<String, Value>, opt
     }
     let matches_exception = parse_expression(&exception_expression, Options { trim_for_exclusions: false, ..options });
     let exception_segments = exceptions.iter().map(|exception| parse_segment_matchers(exception, options.ignore_case)).collect();
-    let skipped_folders = get_folders_skipped_by_exclude_exceptions(&exceptions).into_iter().collect();
-    ExcludeExpression { matches_exclude, exceptions, matches_exception, exception_segments, skipped_folders }
+    let skipped_folders = get_folders_skipped_by_exclude_exceptions(&exceptions, options.ignore_case).into_iter().collect();
+    ExcludeExpression { matches_exclude, exceptions, matches_exception, exception_segments, skipped_folders, ignore_case: options.ignore_case }
 }
 
 impl ExcludeExpression {
@@ -532,7 +533,10 @@ impl ExcludeExpression {
     }
 
     fn is_in_skipped_folder(&self, segments: &[&str]) -> bool {
-        segments.iter().any(|segment| self.skipped_folders.contains(*segment))
+        segments.iter().any(|segment| match self.ignore_case {
+            true => self.skipped_folders.contains(&segment.to_lowercase()),
+            false => self.skipped_folders.contains(*segment),
+        })
     }
 }
 
@@ -1454,5 +1458,20 @@ mod tests {
         assert_eq!(beneath(json!({ "**/*": true, "!**/Scripts": true, "!.git/hooks": true }), &[".git", "a/.hg/b"]), [true, false]);
         assert_eq!(beneath(json!({ "**/*": true, "!{.git,.hg}/hooks": true }), &[".git", ".hg", ".svn"]), [true, true, false]);
         assert_eq!(beneath(json!({ "**/*": true, "!{*,src}/hooks": true }), &[".git", "src"]), [false, true]);
+    }
+
+    /// glob.test.ts (1.150.0 #352205) 'version control exception guards follow the glob casing'.
+    #[test]
+    fn version_control_exception_guards_follow_the_glob_casing() {
+        let check = |expression: Value, folder: &str, ignore_case: bool| {
+            let parsed = parse_exclude_expression(&expr(expression), Options { ignore_case, ..Options::default() });
+            [parsed.could_exception_match_beneath(folder), parsed.is_excepted(&format!("{folder}/hooks/pre-commit"), None)]
+        };
+        let named = || json!({ "**/.GIT": true, "!.GIT/hooks": true });
+        let unnamed = || json!({ "**/.git": true, "!**/hooks": true });
+        assert_eq!(
+            [check(named(), ".git", true), check(unnamed(), "src/.GiT", true), check(named(), ".git", false), check(unnamed(), "src/.GiT", false)],
+            [[true, true], [false, false], [false, false], [true, true]]
+        );
     }
 }
