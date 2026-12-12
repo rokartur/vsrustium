@@ -468,6 +468,29 @@ fn electric_character_cases() {
     electric(&["Math.max(", "\t2", "\t3"], 3, 3, ")", "\t3)");
 }
 
+/// cursor.test.ts "issue #125261: closing brackets respect autoIndent <strategy>" (1.150.0, #350164), in plaintext
+/// (no language given) and in `electricCharLanguage`.
+#[test]
+fn issue_125261_closing_brackets_respect_auto_indent() {
+    let strategies = [(Strategy::None, true), (Strategy::Keep, true), (Strategy::Brackets, false), (Strategy::Advanced, false), (Strategy::Full, false)];
+    for (strategy, preserves_indentation) in strategies {
+        for plaintext in [true, false] {
+            for (open, close) in [("{", "}"), ("(", ")")] {
+                let config = json!({ "brackets": [["{", "}"], ["[", "]"], ["(", ")"]] });
+                let mut cursor = Cursor::new(config, &[&format!("foo {open}"), "  "]).strategy(strategy);
+                if plaintext {
+                    cursor.editor.document_mut().language_id = crate::languages::PLAINTEXT.into();
+                }
+                cursor.move_to(2, 3);
+                cursor.type_text(close);
+                let indentation = if preserves_indentation { "  " } else { "" };
+                let column = indentation.len() + 2;
+                assert_eq!((cursor.value(), cursor.cursor()), (format!("foo {open}\n{indentation}{close}"), (2, column, 2, column)), "{strategy:?} plaintext {plaintext} {close}");
+            }
+        }
+    }
+}
+
 #[test]
 fn electric_character_issue_23711_replacing_a_backwards_selection_with_a_bracket_deletes_it() {
     let mut cursor = Cursor::new(json!({ "brackets": [["{", "}"], ["[", "]"], ["(", ")"]] }), &["{", "word"]);

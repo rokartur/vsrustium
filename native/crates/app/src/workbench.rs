@@ -2723,7 +2723,8 @@ mod tests {
             let editor = workbench.editors.active().unwrap();
             (editor.folding.hidden().to_vec(), editor.selection().head)
         });
-        assert_eq!((hidden, head.line, head.column), (vec![75..89, 99..101], 74, 25), "`def merge` and `if __name__` folded, cursor on line 75");
+        // Plaintext folds offSide, as Python: the blank lines after a block stay shown.
+        assert_eq!((hidden, head.line, head.column), (vec![75..87, 99..100], 74, 25), "`def merge` and `if __name__` folded, cursor on line 75");
     }
 
     #[gpui::test]
