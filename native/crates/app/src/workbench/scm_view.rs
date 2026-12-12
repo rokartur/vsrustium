@@ -99,8 +99,9 @@ pub struct ScmView {
     did_select_repository: bool,
     pub(super) repositories: super::scm_repositories_view::RepositoriesView,
     pub(super) input_histories: super::scm_actions::InputHistories,
-    /// `scm.autoReveal`: whether the Changes view showed in the last frame, the active editor's resource and the shown
-    /// repositories it last revealed for, and a selected row to scroll into view on the next draw.
+    /// `scm.autoReveal`: whether the Changes view drew since the last frame and as of the last frame, the active
+    /// editor's resource and the shown repositories it last revealed for, and a selected row to scroll into view.
+    changes_drawn: std::cell::Cell<bool>,
     changes_shown: bool,
     revealed_editor: Option<(String, std::path::PathBuf)>,
     revealed_repositories: Vec<u64>,
@@ -132,6 +133,7 @@ impl ScmView {
             did_select_repository: false,
             repositories: super::scm_repositories_view::RepositoriesView::new(cx),
             input_histories: Default::default(),
+            changes_drawn: std::cell::Cell::new(false),
             changes_shown: false,
             revealed_editor: None,
             revealed_repositories: Vec::new(),
@@ -516,21 +518,22 @@ impl Workbench {
         }
     }
 
-    /// scmViewPane.ts `revealActiveEditorResource` with `scm.autoReveal`, run each frame while the Changes view
-    /// shows: a new active editor reveals its resource expanding its collapsed ancestors; the view shown again or a
-    /// change of the shown repositories reveals it only where no collapsed ancestor hides it (#351225).
+    /// scmViewPane.ts `revealActiveEditorResource` with `scm.autoReveal`, run each frame before the parts draw, while
+    /// the Changes view drew in the frame before: a new active editor reveals its resource expanding its collapsed
+    /// ancestors; the view shown again or a change of the shown repositories reveals it only where no collapsed
+    /// ancestor hides it (#351225).
     pub(in crate::workbench) fn auto_reveal_scm_resource(&mut self) {
-        let shown = self.is_view_visible(SCM_CHANGES_VIEW);
+        let shown = self.scm.changes_drawn.replace(false);
         let was_shown = std::mem::replace(&mut self.scm.changes_shown, shown);
         if !shown {
             return;
         }
-        let editor = self.active_editor_scm_resource();
-        let editor_changed = editor != self.scm.revealed_editor;
+        let editor_changed = !self.active_editor_scm_resource_is(self.scm.revealed_editor.as_ref());
         let repositories_changed = self.scm.visible != self.scm.revealed_repositories;
         if was_shown && !editor_changed && !repositories_changed {
             return;
         }
+        let editor = self.active_editor_scm_resource();
         self.scm.revealed_editor = editor.clone();
         self.scm.revealed_repositories = self.scm.visible.clone();
         let Some(editor) = editor else { return };
@@ -551,6 +554,21 @@ impl Workbench {
         }
         let document = self.editors.pane_editor()?.document();
         Some((document.scheme.clone(), document.path.clone()))
+    }
+
+    /// `active_editor_scm_resource() == resource` without a copy, as it runs each frame.
+    fn active_editor_scm_resource_is(&self, resource: Option<&(String, std::path::PathBuf)>) -> bool {
+        let is = |scheme: &str, path: &std::path::Path| resource.is_some_and(|(other_scheme, other_path)| other_scheme == scheme && other_path == path);
+        if self.editors.active_multi_diff().is_some() {
+            return resource.is_none();
+        }
+        if let Some(diff) = self.editors.active_diff() {
+            return is(&diff.modified.scheme, &diff.modified.path);
+        }
+        match self.editors.pane_editor() {
+            Some(editor) => is(&editor.document().scheme, &editor.document().path),
+            None => resource.is_none(),
+        }
     }
 
     /// `revealResource`: the last group of a shown repository that lists the resource, by its source or, as a staged
@@ -780,6 +798,12 @@ impl Workbench {
     }
 
     pub(in crate::workbench) fn scm_changes_pane(&self, window: &Window, cx: &mut Context<Self>) -> ViewPane {
+        // `auto_reveal_scm_resource` sees the view shown in the next frame of the workbench.
+        self.scm.changes_drawn.set(true);
+        if !self.scm.changes_shown {
+            let workbench = cx.entity_id();
+            cx.defer(move |cx| cx.notify(workbench));
+        }
         let foreground = self.foreground_or("sideBarSectionHeader.foreground");
         let providers = self.visible_scm_providers();
         let show_repositories = providers.len() > 1 || self.setting("scm.alwaysShowRepositories") == json!(true);

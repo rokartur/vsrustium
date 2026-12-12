@@ -499,9 +499,12 @@ fn the_active_editor_reveals_its_scm_resource(cx: &mut TestAppContext) {
     request(cx, "$registerSourceControl", register(0, &root.to_string_lossy()));
     let groups = json!([[1, "index", "Staged Changes", {}, false], [2, "workingTree", "Changes", {}, false]]);
     request(cx, "$registerGroups", vec![json!(0), groups, json!([[1, [[0, 0, [raw(1, "a.txt", uri("staged.txt"))]]]], [2, [[0, 0, [raw(2, "b.txt", Value::Null), raw(3, "a.txt", Value::Null)]]]]])]);
+    // The view drawn in one frame reveals in the next.
     let draw = |cx: &mut VisualTestContext| {
-        cx.run_until_parked();
-        cx.update(|window, cx| drop(window.draw(cx)));
+        for _ in 0..2 {
+            cx.run_until_parked();
+            cx.update(|window, cx| drop(window.draw(cx)));
+        }
     };
     let run = |cx: &mut VisualTestContext, id: &str, args: Vec<Value>| workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command(id, args, window, cx)));
     let state = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| (workbench.scm.selected, workbench.scm.collapsed.contains(&(0, 1))));
