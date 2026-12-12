@@ -16,7 +16,7 @@ mod debug_colors;
 mod notebook_colors;
 mod welcome_colors;
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ThemeKind {
     Dark,
     Light,
@@ -36,6 +36,7 @@ impl ThemeKind {
     }
 }
 
+#[derive(Clone)]
 pub struct Theme {
     pub kind: ThemeKind,
     /// `IWorkbenchColorTheme.settingsId`, the `workbench.colorTheme` value.
@@ -115,6 +116,23 @@ pub struct ColorThemeEntry {
 
 impl ColorThemeEntry {
     pub fn load(&self) -> anyhow::Result<Theme> {
+        #[cfg(test)]
+        if self.extension_colors.is_empty() && self.path.starts_with(env!("VSCODE_SRC")) {
+            thread_local! {
+                static CACHE: std::cell::RefCell<HashMap<(PathBuf, ThemeKind, String), Theme>> = std::cell::RefCell::default();
+            }
+            let key = (self.path.clone(), self.kind, self.settings_id.clone());
+            if let Some(theme) = CACHE.with(|cache| cache.borrow().get(&key).cloned()) {
+                return Ok(theme);
+            }
+            let theme = self.load_uncached()?;
+            CACHE.with(|cache| cache.borrow_mut().insert(key, theme.clone()));
+            return Ok(theme);
+        }
+        self.load_uncached()
+    }
+
+    fn load_uncached(&self) -> anyhow::Result<Theme> {
         let (mut colors, mut token_colors) = (HashMap::new(), Vec::new());
         let (mut semantic_rules, mut file_semantic_highlighting) = (Vec::new(), false);
         read_colors(&self.path, &mut colors, &mut token_colors, &mut semantic_rules, &mut file_semantic_highlighting)?;
