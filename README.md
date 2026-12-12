@@ -24,6 +24,8 @@
 
 VS Code 1.150.0 rebuilt as a native app in Rust on [GPUI](https://www.gpui.rs). The workbench, editor and services are Rust; extensions run unchanged in VS Code's own extension host, on Bun. Same look, keyboard, mouse, settings and extension API, checked part by part against the upstream source. Not a fork: this repository holds the port only, and VS Code is a plain checkout of its release tag that the build reads and never edits.
 
+Extensions come from Open VSX, and more VS Code galleries can be added as stores.
+
 Builds for macOS and Linux; Windows is in progress.
 
 ## Benchmark
@@ -46,14 +48,14 @@ Release builds of all three with default settings, the same built-in extensions 
 ## Coverage
 
 <!-- coverage:start -->
-**620 of 632 items done (98%).** 441 of the 441 parts of VS Code 1.150.0 the port covers match upstream 1:1. 12 work items are still open: 12 for Windows. 157 more parts are left out on purpose. A part is one upstream folder: a feature, a service or a built-in extension; a work item is one row of a milestone's work (Linux, Windows, the uplift). Both are counted from the port's ledger, [port/ledger.md](port/ledger.md) and [port/ledger/](port/ledger).
+**632 of 632 items done (100%).** 441 of the 441 parts of VS Code 1.150.0 the port covers match upstream 1:1. 157 more parts are left out on purpose. A part is one upstream folder: a feature, a service or a built-in extension; a work item is one row of a milestone's work (Linux, Windows, the uplift). Both are counted from the port's ledger, [port/ledger.md](port/ledger.md) and [port/ledger/](port/ledger).
 
 ```mermaid
 %%{init: {"theme": "base", "themeVariables": {"pie1": "#2da44e", "pie2": "#d4a72c", "pie3": "#cf222e", "pie4": "#8c959f", "pieStrokeColor": "#ffffff", "pieOuterStrokeColor": "#ffffff", "pieSectionTextColor": "#ffffff", "pieLegendTextColor": "#8c959f", "pieTitleTextColor": "#8c959f"}}}%%
 pie showData
     "Matches VS Code 1:1" : 441
     "Works, with open gaps" : 0
-    "Work items still open" : 12
+    "Work items still open" : 0
     "Left out on purpose" : 157
 ```
 
@@ -79,8 +81,8 @@ pie showData
 
 | Milestone work | Done | Open | Progress |
 |---|---:|---:|---|
-| M24 Windows | 24 | 12 | `█████████████░░░░░░░` 66% |
 | M23 Linux | 29 | 0 | `████████████████████` 100% |
+| M24 Windows | 36 | 0 | `████████████████████` 100% |
 | M21 uplift | 54 | 0 | `████████████████████` 100% |
 | M29 uplift | 72 | 0 | `████████████████████` 100% |
 
@@ -156,3 +158,6 @@ native/target/release/rscode
 [Apache-2.0](LICENSE.txt): the port by Artur Rok, derived from VS Code by Microsoft, whose MIT notice [NOTICE.txt](NOTICE.txt) keeps. Third-party notices: VS Code's `ThirdPartyNotices.txt` in `upstream/`, which the packaged app ships with the licenses of the packages it adds.
 
 <sub>Not affiliated with Microsoft. Visual Studio Code is a trademark of Microsoft.</sub>
+
+
+Unmerged paths: README.md, native/crates/app/src/workbench/context_menu.rs, native/crates/app/src/workbench/debug_view.rs, native/crates/app/src/workbench/extension_editor.rs, native/crates/app/src/workbench/icon_select_box/tests.rs, native/crates/app/src/workbench/suggest_controller/tests.rs, native/crates/files/src/lib.rs, port/ledger.md, port/ledger/done.md, port/ledger/units/workbench-contrib.md, port/notes.md. Read the resolving-merge-conflicts skill and follow it to the end.
