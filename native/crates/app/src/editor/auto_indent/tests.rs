@@ -584,3 +584,44 @@ mod typescript {
         shift(&lines, false, ((1, 1), (7, 13)), &expected, (1, 1, 7, 14));
     }
 }
+
+/// The indentation Enter gives after each line, in a language with `extensions/<name>/language-configuration.json`.
+fn indent_after_enter(name: &str, lines: &[&str]) -> Vec<String> {
+    let path = std::path::Path::new(env!("VSCODE_SRC")).join("extensions").join(name).join("language-configuration.json");
+    let config: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    lines
+        .iter()
+        .map(|line| {
+            let mut cursor = Cursor::new(config.clone(), &[line]).tab_size(2);
+            cursor.move_to(1, line.chars().count() + 1);
+            cursor.type_text("\n");
+            cursor.line(2).to_string()
+        })
+        .collect()
+}
+
+/// autoindent.test.ts "Auto-Indentation - Ruby": "indent after a block with a hash in a quoted argument" (1.150.0, #349923).
+#[test]
+fn ruby_indents_after_a_block_with_a_hash_in_a_quoted_argument() {
+    let lines = [
+        "method('#foo') do",
+        "method(\"#foo\") do",
+        "method(\"escaped \\\"#foo\") do",
+        "method('it\\'s #foo') do",
+        "method(`echo #foo`) do",
+        "method('#foo') do |argument|",
+        "method('#foo') do # comment",
+        "method('foo') do",
+        "method('#foo') # do",
+        "method(\"# do\")",
+        "# method(\"#foo\") do",
+    ];
+    assert_eq!(indent_after_enter("ruby", &lines), ["  ", "  ", "  ", "  ", "  ", "  ", "  ", "  ", "", "", ""]);
+}
+
+/// extensions/lua/language-configuration.json (1.150.0, #349912): `function` in a string or a comment does not indent.
+#[test]
+fn lua_indents_after_function_only_outside_strings_and_comments() {
+    let lines = ["function foo()", "local f = function()", "x = \"function\"", "print('do')", "-- function", "local t = {", "if a then -- note"];
+    assert_eq!(indent_after_enter("lua", &lines), ["  ", "  ", "", "", "", "  ", "  "]);
+}
