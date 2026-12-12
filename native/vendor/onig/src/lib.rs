@@ -454,6 +454,8 @@ impl Regex {
 
         match result {
             Ok(r) => r,
+            // rscode: an engine error (the retry limit a backtracking pattern hits) reads as no match, as in vscode-oniguruma.
+            Err(Error { data: ErrorData::OnigError(_), .. }) => None,
             Err(e) => panic!("Onig: Regex match error: {}", e.description()),
         }
     }
@@ -644,6 +646,8 @@ impl Regex {
 
         match result {
             Ok(r) => r,
+            // rscode: an engine error (the retry limit a backtracking pattern hits) reads as no match, as in vscode-oniguruma.
+            Err(Error { data: ErrorData::OnigError(_), .. }) => None,
             Err(e) => panic!("Onig: Regex search error: {}", e.description()),
         }
     }
