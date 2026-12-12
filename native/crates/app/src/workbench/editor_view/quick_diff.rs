@@ -774,6 +774,8 @@ mod tests {
             drop(workbench.handle_quick_diff_request("$registerQuickDiffProvider", &[json!(7), json!([{ "pattern": "**/*.md" }]), json!("ext.diff"), json!("Ext"), Value::Null], cx));
             drop(workbench.handle_quick_diff_request("$registerQuickDiffProvider", &[json!(8), json!([{ "pattern": "**/*.ts" }]), json!("ext.ts"), json!("TS"), Value::Null], cx));
             drop(workbench.handle_quick_diff_request("$createSourceControlDiffInformation", &[json!(3), uri.clone()], cx));
+            // `includeChatEdits` (1.150.0) adds chat edits, which the port removed: the quick diff's information alone.
+            drop(workbench.handle_quick_diff_request("$createSourceControlDiffInformation", &[json!(4), uri.clone(), json!(true)], cx));
             workbench.update_quick_diff(cx);
         });
         // Only the provider whose selector scores the file is asked.
@@ -807,7 +809,8 @@ mod tests {
             }
         }
         // A contributed quick diff is not the primary one, so the information is undefined.
-        assert_eq!(sent, [json!([3, null])]);
+        sent.sort_by_key(|args| args[0].as_u64());
+        assert_eq!(sent, [json!([3, null]), json!([4, null])]);
         // The text editor hears of every quick diff of its file: none before the originals load, then the contributed one.
         let id = workbench.read_with(cx, |workbench, _| crate::host_sync::snapshot_id(workbench.editors.active().unwrap()));
         assert_eq!(editor_sent.first(), Some(&json!([id, []])));
