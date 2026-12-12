@@ -744,6 +744,9 @@ mod tests {
         let activation = receiver.try_iter().find(|message| message.method == "$activateByEvent").unwrap();
         let _ = activation.reply.unwrap().send(Ok(Value::Null));
         cx.run_until_parked();
+        let can_open = receiver.try_iter().find(|message| message.method == "$canOpenUri").unwrap();
+        let _ = can_open.reply.unwrap().send(Ok(json!(2)));
+        cx.run_until_parked();
         let opened = receiver.try_iter().find(|message| message.method == "$openUri").unwrap();
         assert_eq!(opened.args[1]["viewColumn"], json!(-2));
     }
