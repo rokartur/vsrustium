@@ -591,7 +591,7 @@ impl Workbench {
                     .text_color(self.foreground_or("foreground"))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .child(self.icon("review-comment-thread", 16., 16., self.foreground_or("descriptionForeground")).flex_none().mr(px(8.)))
-                    .child(div().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(label)),
+                    .child(div().relative().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().debug_selector(|| "comment-thread-title".into()).child(label.clone()).child(self.cut_off_text_hover("comment-thread-title-hover", label.into(), HoverOptions::element()))),
                 false => div().ml(px(20.)).flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(label),
             })
             // The actions take their own clicks: a floating widget's title drags from everywhere else.

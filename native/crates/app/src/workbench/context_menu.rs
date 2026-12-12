@@ -24,6 +24,8 @@ const SEPARATOR_HEIGHT: f32 = 11.;
 /// The label's and the keybinding's `padding: 0 2em`.
 const LABEL_PADDING: f32 = 26.;
 const ITEM_MARGIN: f32 = 4.;
+/// review.css `.comment-reaction-picker-menu` labels: `padding: 0 var(--vscode-spacing-size80)`.
+const REACTION_LABEL_PADDING: f32 = 8.;
 /// The action bar's 4px top and bottom padding.
 const BAR_PADDING: f32 = 4.;
 const MIN_WIDTH: f32 = 160.;
@@ -75,6 +77,8 @@ pub struct ContextMenu {
     pub(super) add_tab_button: Option<Bounds<Pixels>>,
     /// `.add-tab-menu-entry-description` after the first entry's label.
     pub(super) first_description: Option<&'static str>,
+    /// commentNode.ts `REACTION_PICKER_MENU_CLASS`: a menu of emoji (review.css `.comment-reaction-picker-menu`).
+    pub(super) reaction_picker: bool,
     pub(super) focus: FocusHandle,
     /// None when nothing had focus, as a title bar right-click in a window without editors.
     pub(super) focus_to_return: Option<FocusHandle>,
@@ -157,6 +161,7 @@ impl Workbench {
             remember_primary_action: false,
             add_tab_button: None,
             first_description: None,
+            reaction_picker: false,
             focus,
             focus_to_return,
             shown: self.context_menus_shown,
@@ -180,6 +185,23 @@ impl Workbench {
         if let Some(description) = description {
             level.width += text_width(description, window);
         }
+    }
+
+    /// review.css `.comment-reaction-picker-menu`: the emoji neither need a general menu's 160px nor room for checks
+    /// and keybindings, so each label has 8px each side, centered.
+    pub(super) fn show_reaction_picker_menu(&mut self, actions: Vec<MenuAction>, context: &HashMap<String, Value>, anchor: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_context_menu_actions(actions, context, anchor, Vec::new(), window, cx);
+        let Some(menu) = self.context_menu.as_mut() else { return };
+        menu.reaction_picker = true;
+        let level = &mut menu.levels[0];
+        let labels = level.actions.iter().filter_map(|action| match action {
+            MenuAction::Command { title, .. } => Some(text_width(&mnemonic_menu_label(title), window)),
+            _ => None,
+        });
+        level.width = labels.fold(0., f32::max) + 2. * REACTION_LABEL_PADDING + 2. * ITEM_MARGIN + 2.;
+        let viewport = window.viewport_size();
+        let viewport = Size { width: f32::from(viewport.width), height: f32::from(viewport.height) };
+        level.origin = layout2d(viewport, Size { width: level.width, height: menu_height(&level.actions) }, anchor_rect(anchor), LayoutAnchorPosition::Before, LayoutAnchorPosition::Before);
     }
 
     /// A title toolbar's dropdown (compositePart.ts `getTitleAreaDropDownAnchorAlignment`, `AnchorAlignment.RIGHT`):
@@ -462,7 +484,7 @@ impl Workbench {
             .left(open.origin.x)
             .top(open.origin.y)
             // `min-width: 160px` holds for the content box, inside the 1px border.
-            .min_w(px(MIN_WIDTH + 2.))
+            .when(!menu.reaction_picker, |panel| panel.min_w(px(MIN_WIDTH + 2.)))
             .py(px(BAR_PADDING))
             .rounded(px(RADIUS))
             .when_some(border, |panel, border| panel.border_1().border_color(border))
@@ -538,8 +560,10 @@ impl Workbench {
                 .opacity(0.7)
                 .child(self.icon("chevron-right", 16., 16., foreground))
                 .into_any_element(),
+            false if menu.reaction_picker => div().into_any_element(),
             false => div().px(px(LABEL_PADDING)).line_height(px(FONT_SIZE)).opacity(keybinding_opacity).child(id.and_then(|id| menu.keybindings.get(id).cloned()).unwrap_or_default()).into_any_element(),
         };
+        let label_padding = if menu.reaction_picker { REACTION_LABEL_PADDING } else { LABEL_PADDING };
         let run = |alt_held: fn(&MouseUpEvent) -> bool| {
             cx.listener(move |workbench: &mut Workbench, event: &MouseUpEvent, window, cx| {
                 cx.stop_propagation();
@@ -574,7 +598,8 @@ impl Workbench {
             .child(
                 div()
                     .flex_1()
-                    .px(px(LABEL_PADDING))
+                    .px(px(label_padding))
+                    .when(menu.reaction_picker, |label| label.text_center())
                     .line_height(px(FONT_SIZE))
                     .when(!enabled, |label| label.text_color(self.color("disabledForeground")))
                     .child(mnemonic_menu_label(title)),

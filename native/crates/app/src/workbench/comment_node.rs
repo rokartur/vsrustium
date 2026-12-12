@@ -361,20 +361,26 @@ impl Workbench {
         }
         if handler {
             let (controller, thread, comment) = (widget.controller, widget.thread, comment.clone());
+            // reactionsAction.ts `ToggleReactionsAction`: enabled only with reactions to pick; review.css dims a disabled one.
+            let enabled = comment["commentReactions"].as_array().is_some_and(|reactions| !reactions.is_empty());
+            let color = if enabled { self.foreground_or("icon.foreground") } else { self.color("disabledForeground") };
             let picker = self
-                .icon("reactions", if floating_picker { 22. } else { 26. }, 16., self.foreground_or("icon.foreground"))
+                .icon("reactions", if floating_picker { 22. } else { 26. }, 16., color)
                 .id(gpui::SharedString::from(format!("comment-reaction-picker-{controller}-{thread}-{}", comment["uniqueIdInThread"])))
                 .debug_selector(|| "comment-reaction-picker".into())
                 .ml(px(ACTION_ITEM_MARGIN))
                 .h(px(16.))
                 .mt(px(3.))
-                .when(floating_picker, |picker| picker.h(px(22.)).mt(px(0.)).rounded(px(4.)).hover(|picker| picker.bg(self.color("toolbar.hoverBackground"))))
-                .cursor_pointer()
-                .child(self.hover_target("comment-reaction-picker-hover", HoverContent::Text("Pick Reactions...".into()), HoverOptions::mouse()))
-                .on_click(cx.listener(move |workbench, event: &gpui::ClickEvent, window, cx| {
-                    let anchor = gpui::Bounds::new(event.position(), Default::default());
-                    workbench.show_reaction_picker(controller, thread, &comment, anchor, window, cx);
-                }));
+                .when(floating_picker, |picker| picker.h(px(22.)).mt(px(0.)).rounded(px(4.)))
+                .when(floating_picker && enabled, |picker| picker.hover(|picker| picker.bg(self.color("toolbar.hoverBackground"))))
+                .when(!enabled, |picker| picker.opacity(0.6))
+                .child(self.hover_target("comment-reaction-picker-hover", HoverContent::Text("Toggle Reaction".into()), HoverOptions::mouse()))
+                .when(enabled, |picker| {
+                    picker.cursor_pointer().on_click(cx.listener(move |workbench, event: &gpui::ClickEvent, window, cx| {
+                        let anchor = gpui::Bounds::new(event.position(), Default::default());
+                        workbench.show_reaction_picker(controller, thread, &comment, anchor, window, cx);
+                    }))
+                });
             row = match hidden_in {
                 Some(group) if !picker_only => row.child(picker.invisible().group_hover(group.clone(), |picker| picker.visible())),
                 _ => row.child(picker),
@@ -402,7 +408,7 @@ impl Workbench {
             actions.push(MenuAction::Command { id, title: label, enabled: true, checked: false, alt: None });
         }
         let context = self.key_context(window);
-        self.show_context_menu_actions(actions, &context, anchor, Vec::new(), window, cx);
+        self.show_reaction_picker_menu(actions, &context, anchor, window, cx);
     }
 }
 

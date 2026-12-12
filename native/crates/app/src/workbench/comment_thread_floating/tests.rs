@@ -289,6 +289,34 @@ fn a_floating_thread_without_a_label_is_titled_discussion(cx: &mut TestAppContex
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// commentThreadHeader.ts (#350534): a floating thread's title shows its whole text in a hover only while it is cut off.
+#[gpui::test]
+fn a_cut_off_floating_title_shows_its_whole_text_in_a_hover(cx: &mut TestAppContext) {
+    let text: String = (1..=60).map(|line| format!("line {line}\n")).collect();
+    let (workbench, cx, _, dir) = open(cx, "comment-thread-floating-title-hover", &text);
+    let resource = exthost::scan::file_uri(&dir.join("a.txt"));
+    show_thread_on_line_20(&workbench, &resource, "Looks good", cx);
+    let hover = |label: &str, cx: &mut VisualTestContext| {
+        let comment = json!({ "uniqueIdInThread": 1, "body": "Looks good", "userName": "Ann" });
+        let args = vec![json!(1), json!(7), json!("t"), resource.clone(), json!({ "comments": [comment], "collapseState": 1, "label": label })];
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.handle_comments_request("$updateCommentThread", &args, window, cx)));
+        cx.run_until_parked();
+        let title = cx.debug_bounds("comment-thread-title").expect("the floating head shows its title");
+        cx.simulate_mouse_move(point(title.left() + px(4.), title.center().y), None, Modifiers::none());
+        cx.executor().advance_clock(std::time::Duration::from_millis(1500));
+        cx.run_until_parked();
+        let shown = workbench.read_with(cx, |workbench, _| workbench.hovers.shown_text().map(str::to_owned));
+        cx.simulate_mouse_move(point(px(0.), px(0.)), None, Modifiers::none());
+        cx.executor().advance_clock(std::time::Duration::from_millis(1500));
+        cx.run_until_parked();
+        shown
+    };
+    let long = "A very long comment thread title that must not cover the actions of the thread at all, however wide it is";
+    assert_eq!(hover(long, cx).as_deref(), Some(long));
+    assert_eq!(hover("Review", cx), None);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// In an editor too narrow to leave 20 columns of code beside a widget, the widget docks right below its code, in a
 /// view zone that moves the lines below it down, as wide as the code area; only its height changes, kept apart from
 /// its floating size, and it floats again once the editor is wide enough (#349490).
