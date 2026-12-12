@@ -9,12 +9,13 @@ use std::rc::Rc;
 use std::sync::LazyLock;
 
 use exthost::gallery::{Gallery, GalleryExtension};
-use gpui::{Bounds, ClickEvent, Context, Div, FontWeight, MouseButton, Pixels, Window, canvas, div, prelude::*, px};
+use gpui::{Bounds, ClickEvent, Context, DispatchPhase, Div, FontWeight, MouseButton, Pixels, ScrollDelta, ScrollEvent, ScrollHandle, Window, canvas, div, point, prelude::*, px};
 use super::markdown_document::{Sanitizer, highlight_markdown_code, render_markdown_document};
 use serde_json::{Value, json};
 
 use super::Workbench;
 use super::extension_features::{self, ColumnWidths, FeatureData};
+use super::list_scroll::ListId;
 use super::opener::{OpenOptions, Target};
 use crate::editor::TextDocument;
 use crate::extensions_model::Extension;
@@ -51,7 +52,16 @@ pub struct ExtensionEditor {
     feature_content: Rc<Cell<Bounds<Pixels>>>,
     /// The column widths of the feature table drawn last, by its feature's id: the manifest does not change.
     feature_columns: RefCell<Option<(&'static str, Vec<ColumnWidths>)>>,
+    /// The page, which scrolls when its header takes more than half of it (`layoutPage`), and its header, as last drawn.
+    page: ScrollHandle,
+    page_bounds: Rc<Cell<Bounds<Pixels>>>,
+    header_bounds: Rc<Cell<Bounds<Pixels>>>,
+    /// Whether the webview of the markdown tab shows the start of its content (`isScrolledToStart`).
+    webview_at_start: bool,
 }
+
+/// The page's `ListId::Page`: its scrollbar and its wheel.
+const EXTENSION_PAGE: &str = "extension-page";
 
 impl Workbench {
     /// `openExtension`: the extension's editor, reused when it is open; a click in the list opens it as preview.
@@ -68,7 +78,7 @@ impl Workbench {
         } else {
             let document = TextDocument::from_text(EXTENSION_EDITOR_SCHEME, &path, "", "utf8".into(), None, &self.languages, &self.settings.lock().unwrap());
             self.extension_editors.retain(|editor| editor.path != path);
-            self.extension_editors.push(ExtensionEditor { id: id.clone(), path: path.clone(), gallery: extension.gallery.clone(), tab: Tab::Details, readme: None, changelog: None, webview: None, feature: 0, hovered_feature_row: None, feature_content: Rc::default(), feature_columns: RefCell::default() });
+            self.extension_editors.push(ExtensionEditor { id: id.clone(), path: path.clone(), gallery: extension.gallery.clone(), tab: Tab::Details, readme: None, changelog: None, webview: None, feature: 0, hovered_feature_row: None, feature_content: Rc::default(), feature_columns: RefCell::default(), page: ScrollHandle::new(), page_bounds: Rc::default(), header_bounds: Rc::default(), webview_at_start: true });
             self.editors.open(document, preview);
         }
         self.editors_changed(cx);
@@ -200,6 +210,7 @@ impl Workbench {
             // (pre/index.html `handleInnerClick`) never fire; the CSP's `script-src 'none'` still blocks the readme's own.
             webview.send("content", json!({ "contents": render_body(&styles, &tokens_css, &render_markdown_document(text, sanitizer, |code, lang| highlight_markdown_code(&self.languages, &self.theme, code, lang))), "title": if editor.tab == Tab::Details { "Readme" } else { "Changelog" }, "options": { "allowMultipleAPIAcquire": false, "allowScripts": true, "allowForms": false }, "state": Value::Null, "cspSource": "'self' https://*.vscode-cdn.net", "confirmBeforeClose": "keyboardOnly" }));
             editor.webview = Some((editor.tab, webview));
+            editor.webview_at_start = true;
         }
     }
 
@@ -209,6 +220,21 @@ impl Workbench {
         if channel == "did-click-link" {
             let extension_id = editor.id.clone();
             return self.open_extension_readme_link(&extension_id, data["uri"].as_str().unwrap_or_default(), window, cx);
+        }
+        match channel {
+            "did-scroll" => editor.webview_at_start = data["scrollYPercentage"].as_f64().is_some_and(|progress| progress <= 0.),
+            // extensionEditor.ts `onDidWheel`: the webview takes its wheel, so only one it cannot scroll for, up from its
+            // start, scrolls the page.
+            "did-scroll-wheel" => {
+                let delta = |key: &str| -data[key].as_f64().unwrap_or_default() as f32;
+                let (x, y) = (delta("deltaX"), delta("deltaY"));
+                if editor.webview_at_start && y > 0. && y.abs() >= x.abs() {
+                    let delta = if data["deltaMode"] == 1 { ScrollDelta::Lines(point(x, y)) } else { ScrollDelta::Pixels(point(px(x), px(y))) };
+                    self.list_wheel(ListId::Page(EXTENSION_PAGE), &ScrollEvent { delta, ..ScrollEvent::default() }, window, cx);
+                }
+                return;
+            }
+            _ => {}
         }
         let Some((_, webview)) = &mut editor.webview else { return };
         match channel {
@@ -260,16 +286,54 @@ impl Workbench {
             Tab::Changelog => self.extension_markdown_area(editor.webview.as_ref().map(|(_, webview)| webview), &editor.changelog, "No Changelog available."),
             Tab::Features => self.extension_features(editor, &extension, manifest.as_deref(), window, cx),
         };
-        div()
-            .flex_1()
+        // extensionEditor.ts `layoutPage`: past half of the page, the header scrolls away and the tabs fill the page.
+        let page_height = editor.page_bounds.get().size.height;
+        let scrolls = editor.header_bounds.get().size.height > page_height / 2.;
+        let body = div()
+            .debug_selector(|| "extension-editor-body".into())
             .min_h_0()
             .flex()
             .flex_col()
-            .overflow_hidden()
-            .mx(px(16.))
-            .child(self.extension_editor_header(&extension, cx))
+            .map(|body| if scrolls { body.flex_none().h(page_height) } else { body.flex_1() })
             .child(self.extension_navbar(path, editor.tab, &tabs, cx))
-            .child(div().flex_1().min_h_0().flex().child(content))
+            .child(div().flex_1().min_h_0().flex().child(content));
+        let header = self.extension_editor_header(&extension, cx).relative().child(super::panel::size_tracker(editor.header_bounds.clone()));
+        let page = div().id(EXTENSION_PAGE).flex_1().min_h_0().flex().flex_col().overflow_hidden().track_scroll(&editor.page).mx(px(16.)).child(header).child(body);
+        div()
+            .debug_selector(|| "extension-editor-page".into())
+            .flex_1()
+            .min_h_0()
+            .relative()
+            .flex()
+            .flex_col()
+            .child(self.extension_page_wheel(cx))
+            .child(super::panel::size_tracker(editor.page_bounds.clone()))
+            .child(page)
+            .child(self.page_scroll_layer(EXTENSION_PAGE, &editor.page, cx))
+    }
+
+    /// extensionEditor.ts `scrollsPageDown`: scrolling down scrolls the header out of view before what is under the
+    /// pointer. Painted before the tabs, so its capture-phase wheel runs before theirs.
+    fn extension_page_wheel(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let workbench = cx.entity();
+        canvas(
+            |bounds, window, _| window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal),
+            move |_, hitbox, window, _| {
+                window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
+                    if phase != DispatchPhase::Capture || !hitbox.should_handle_scroll(window) || event.modifiers.control || event.modifiers.shift {
+                        return;
+                    }
+                    workbench.update(cx, |workbench, cx| {
+                        if scrolls_down(event) && workbench.list_takes_wheel(ListId::Page(EXTENSION_PAGE), event) {
+                            cx.stop_propagation();
+                            workbench.list_wheel(ListId::Page(EXTENSION_PAGE), event, window, cx);
+                        }
+                    });
+                });
+            },
+        )
+        .absolute()
+        .size_full()
     }
 
     fn extension_editor_header(&self, extension: &Extension, cx: &mut Context<Self>) -> Div {
@@ -415,7 +479,8 @@ impl Workbench {
             canvas(
                 move |bounds, window, cx| {
                     if let Some(view) = &view {
-                        webview::place(view, window, bounds, cx);
+                        // `createWebviewAnchor`: over the part the page shows, which a scrolled page cuts at its bottom.
+                        webview::place(view, window, bounds.intersect(&window.content_mask().bounds), cx);
                     }
                 },
                 |_, _, _, _| {},
@@ -599,6 +664,15 @@ impl Workbench {
 /// extensionEditor.ts `renderMarkdown`: links to the web and mail only, and command links in a built-in extension's.
 const README_SANITIZER: Sanitizer = Sanitizer { link_protocols: Some(&["http", "https", "mailto"]), media_protocols: &["http", "https"], allow_relative_media: false };
 const BUILTIN_README_SANITIZER: Sanitizer = Sanitizer { link_protocols: Some(&["http", "https", "mailto", "command"]), ..README_SANITIZER };
+
+/// extensionEditor.ts `isVertical` and a positive `deltaY`: GPUI's deltas point the other way.
+fn scrolls_down(event: &ScrollEvent) -> bool {
+    let (x, y) = match event.delta {
+        ScrollDelta::Pixels(delta) => (f32::from(delta.x), f32::from(delta.y)),
+        ScrollDelta::Lines(delta) => (delta.x, delta.y),
+    };
+    y < 0. && y.abs() >= x.abs()
+}
 
 /// `extension.type === ExtensionType.System`.
 fn is_builtin(installed: &[exthost::scan::ScannedExtension], id: &str) -> bool {
@@ -809,5 +883,95 @@ mod tests {
             let label = cx.debug_bounds(format!("feature-label-{index}").leak()).expect("the row draws its label");
             assert!(row.size.width >= label.size.width + px(44.), "feature {index}'s row is {:?} wide for a label {:?} wide", row.size.width, label.size.width);
         }
+    }
+
+    /// An extension with a long description in an editor `width` wide and 600px high, the side bar hidden.
+    fn show_long_description(cx: &mut gpui::TestAppContext, width: f32) -> (gpui::Entity<Workbench>, &mut gpui::VisualTestContext) {
+        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let theme = crate::theme::load_theme(&[exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+        let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
+        cx.simulate_resize(gpui::size(px(width), px(600.)));
+        let mut markdown = exthost::scan::scan_extension(&app_root.join("extensions/markdown-language-features"), true).unwrap();
+        std::sync::Arc::make_mut(&mut markdown.description)["description"] = json!("Describes at length what the extension does and how it does it. ".repeat(10));
+        workbench.update_in(cx, |workbench, window, cx| {
+            workbench.extensions_viewlet.installed = vec![markdown];
+            let extension = workbench.find_extension("vscode.markdown-language-features").unwrap();
+            workbench.open_extension_editor(extension, false, window, cx);
+            workbench.set_part_hidden(super::super::layout::Part::SideBar, true, cx);
+        });
+        cx.run_until_parked();
+        (workbench, cx)
+    }
+
+    /// A wheel near the bottom right of the page: over the side panel of the Details tab, or the header that hides it.
+    fn wheel_over_page(cx: &mut gpui::VisualTestContext, x: f32, y: f32) {
+        let page = cx.debug_bounds("extension-editor-page").expect("the editor draws its page");
+        let position = point(page.right() - px(40.), page.bottom() - px(40.));
+        cx.simulate_event(ScrollEvent { position, delta: ScrollDelta::Pixels(point(px(x), px(y))), ..ScrollEvent::default() });
+        cx.run_until_parked();
+    }
+
+    /// extensionEditor.test.ts "scrolls when its header takes more than half of it, such as when narrow editors wrap the
+    /// description, and scrolling down, even over the content of a tab, scrolls the header out of view first to show the
+    /// tabs in the whole editor, while leaving horizontal scrolling to the content".
+    #[gpui::test]
+    fn the_page_scrolls_its_header_away_when_it_takes_more_than_half_of_it(cx: &mut gpui::TestAppContext) {
+        let mut shown = Vec::new();
+        for width in [400., 1400.] {
+            let (workbench, cx) = show_long_description(cx, width);
+            let wheel = |cx: &mut gpui::VisualTestContext, x: f32, y: f32| {
+                wheel_over_page(cx, x, y);
+                workbench.read_with(cx, |workbench, _| workbench.extension_editors[0].page.offset().y)
+            };
+            // Like a horizontal swipe on a trackpad, which moves slightly down too.
+            let leaves_horizontal_scrolling = wheel(cx, -10000., -1.) == px(0.);
+            let scrolls = wheel(cx, 0., -10000.) < px(0.);
+            let page = cx.debug_bounds("extension-editor-page").unwrap();
+            let tabs = cx.debug_bounds("extension-editor-body").unwrap();
+            shown.push((width, leaves_horizontal_scrolling, scrolls, tabs.top() == page.top() && tabs.size.height == page.size.height));
+        }
+        assert_eq!(shown, [(400., true, true, true), (1400., true, false, false)]);
+    }
+
+    /// The same test, over the content of a tab that can scroll: the Settings table of the Features tab, once the page
+    /// scrolled it into view.
+    #[gpui::test]
+    fn scrolling_down_over_a_tab_scrolls_the_header_away_first(cx: &mut gpui::TestAppContext) {
+        let (workbench, cx) = show_long_description(cx, 400.);
+        workbench.update_in(cx, |workbench, window, cx| {
+            let path = workbench.extension_editors[0].path.clone();
+            workbench.switch_extension_tab(&path, Tab::Features, window, cx);
+            let manifest = &workbench.extensions_viewlet.installed[0].description;
+            workbench.extension_editors[0].feature = extension_features::features(manifest, false).iter().position(|(id, _)| *id == "configuration").unwrap();
+        });
+        cx.run_until_parked();
+        let header = workbench.read_with(cx, |workbench, _| workbench.extension_editors[0].header_bounds.get().size.height);
+        wheel_over_page(cx, 0., -(f32::from(header) - 40.) * 40. / 50.);
+        let detail = cx.debug_bounds("feature-content").expect("the page shows the feature");
+        assert!(detail.top() < cx.debug_bounds("extension-editor-page").unwrap().bottom() - px(60.), "the feature is under the pointer");
+        wheel_over_page(cx, 0., -40.);
+        let (page, feature) = workbench.read_with(cx, |workbench, _| (workbench.extension_editors[0].page.offset().y, workbench.scrollable_handle("feature-detail").offset().y));
+        assert_eq!((page, feature), (-header, px(0.)), "the page scrolls before the feature's table");
+    }
+
+    /// extensionEditor.test.ts "leaves scrolling down over the webview of a README to the README, rather than also
+    /// scrolling its header out of view": only a wheel up from the start of the README scrolls the page.
+    #[gpui::test]
+    fn a_wheel_over_the_readme_scrolls_the_page_only_up_from_its_start(cx: &mut gpui::TestAppContext) {
+        let (workbench, cx) = show_long_description(cx, 400.);
+        let readme_wheel = |cx: &mut gpui::VisualTestContext, channel: &str, data: Value| {
+            workbench.update_in(cx, |workbench, window, cx| workbench.handle_extension_editor_event("extension-editor-vscode.markdown-language-features", channel, &data, window, cx));
+            cx.run_until_parked();
+            workbench.read_with(cx, |workbench, _| workbench.extension_editors[0].page.offset().y)
+        };
+        let down = readme_wheel(cx, "did-scroll-wheel", json!({ "deltaMode": 0, "deltaX": 0, "deltaY": 10000 }));
+        wheel_over_page(cx, 0., -10000.);
+        readme_wheel(cx, "did-scroll", json!({ "scrollYPercentage": 0.5 }));
+        let up_inside = readme_wheel(cx, "did-scroll-wheel", json!({ "deltaMode": 0, "deltaX": 0, "deltaY": -10000 }));
+        readme_wheel(cx, "did-scroll", json!({ "scrollYPercentage": 0 }));
+        let up_from_start = readme_wheel(cx, "did-scroll-wheel", json!({ "deltaMode": 0, "deltaX": 0, "deltaY": -10000 }));
+        assert_eq!(down, px(0.), "a wheel down over the README leaves the page");
+        assert!(up_inside < px(0.), "a wheel up inside the README leaves the page");
+        assert_eq!(up_from_start, px(0.), "a wheel up from the README's start scrolls the page up");
     }
 }

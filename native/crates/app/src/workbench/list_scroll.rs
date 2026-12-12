@@ -208,6 +208,13 @@ impl Workbench {
             .child(self.list_scroll_layer(list, cx))
     }
 
+    /// The scroll layer of a page that scrolls in `handle` but takes no wheel of its own (`overflow_hidden`), as a
+    /// DomScrollableElement over an `overflow: hidden` element does.
+    pub(super) fn page_scroll_layer(&self, id: &'static str, handle: &ScrollHandle, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        self.list_scrolls.handles.borrow_mut().insert(id, handle.clone());
+        self.list_scroll_layer(ListId::Page(id), cx)
+    }
+
     #[cfg(test)]
     pub(super) fn scrollable_drawn(&self, id: &str) -> bool {
         self.list_scrolls.handles.borrow().contains_key(id)
@@ -382,7 +389,7 @@ impl Workbench {
     }
 
     /// Whether the wheel would move the list from where it is.
-    fn list_takes_wheel(&self, list: ListId, event: &ScrollEvent) -> bool {
+    pub(super) fn list_takes_wheel(&self, list: ListId, event: &ScrollEvent) -> bool {
         let (x, y) = match event.delta {
             ScrollDelta::Pixels(delta) => (f32::from(delta.x) / 40., f32::from(delta.y) / 40.),
             ScrollDelta::Lines(delta) => (delta.x, delta.y),
