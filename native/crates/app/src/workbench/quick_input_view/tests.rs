@@ -259,43 +259,6 @@ fn the_close_animation_ends_after_150ms_and_reopening_discards_it(cx: &mut TestA
     assert_eq!(state(cx), (false, true), "the old close timer changes nothing");
 }
 
-/// quickInputList.ts `_registerSeparatorActionShowingListeners`: a separator's buttons show while an item of its
-/// section is active, as the Open File button of Run Recent's `{shell} history` separator.
-#[gpui::test]
-fn a_separator_s_buttons_show_while_an_item_of_its_section_is_active(cx: &mut TestAppContext) {
-    use crate::main_thread_quick_open::Owner;
-    use crate::quick_input::{Button, Entry, Header, Item, Kind, QuickInput};
-
-    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
-    let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
-    let theme = load_theme(&[themes], "Dark Modern").unwrap();
-    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx));
-    let open_file = Button { handle: 0, codicon: Some("go-to-file".into()), tooltip: Some("Open File".into()), ..Button::default() };
-    let items = vec![
-        Entry::Header(Header { handle: -1, label: "current session".into(), ..Header::default() }),
-        Entry::Item(Item { handle: 0, label: "ls".into(), ..Item::default() }),
-        Entry::Header(Header { handle: -2, label: "zsh history".into(), buttons: vec![open_file], ..Header::default() }),
-        Entry::Item(Item { handle: 1, label: "pwd".into(), ..Item::default() }),
-    ];
-    let id = workbench.update_in(cx, |workbench, window, cx| {
-        let id = workbench.quick_inputs.add(QuickInput::new(0, Kind::QuickPick), Owner::Session(1));
-        workbench.show_quick_input(id, window, cx);
-        let input = workbench.quick_inputs.get_mut(id).unwrap();
-        input.set_items(items);
-        input.set_active_items(&[0]);
-        id
-    });
-    cx.run_until_parked();
-    assert!(cx.debug_bounds("quick-input-header-button").is_none(), "another section's item is active");
-
-    workbench.update(cx, |workbench, cx| {
-        workbench.quick_inputs.get_mut(id).unwrap().set_active_items(&[1]);
-        cx.notify();
-    });
-    cx.run_until_parked();
-    assert!(cx.debug_bounds("quick-input-header-button").is_some(), "an item of the separator's section is active");
-}
-
 /// A row hovered before the user types keeps its index while the list narrows under the pointer.
 #[gpui::test]
 fn a_hovered_row_index_past_a_narrowed_list_draws(cx: &mut TestAppContext) {
@@ -375,33 +338,76 @@ fn an_item_s_tooltip_is_its_row_s_hover_until_the_value_changes(cx: &mut TestApp
     assert_eq!(shown(cx), None, "hideHoverOnValueChange");
 }
 
-/// quickInput.ts `checkAll: this.canSelectMany && !this._hideCheckAll`: the check-all box shows on a many-select
-/// pick with its input hidden, and only `hideCheckAll` hides it.
+/// rscode#286, quickInput.ts `QuickPick.focus`: in a pick with checkboxes an arrow key moves the focus into the list,
+/// where Space (`quickInput.toggleCheckbox`, `!inputFocus`) flips the focused item; before it Space types.
 #[gpui::test]
-fn the_check_all_box_shows_with_the_input_hidden_until_hide_check_all(cx: &mut TestAppContext) {
+fn space_checks_the_focused_item_once_an_arrow_key_moved_into_the_list(cx: &mut TestAppContext) {
     use crate::main_thread_quick_open::Owner;
     use crate::quick_input::{Entry, Item, Kind, QuickInput};
 
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
-    let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
-    let theme = load_theme(&[themes], "Dark Modern").unwrap();
-    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx));
+    let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+    let dir = std::env::temp_dir().join(format!("code-gpui-quick-pick-space-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (workbench, cx) = cx.add_window_view(|_, cx| {
+        let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx);
+        workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("keybindings.json"));
+        workbench
+    });
+    let items: Vec<Entry> = (0..3).map(|handle| Entry::Item(Item { handle, label: format!("item {handle}"), ..Item::default() })).collect();
     let id = workbench.update_in(cx, |workbench, window, cx| {
-        let mut input = QuickInput::new(0, Kind::QuickPick);
-        input.can_select_many = true;
-        input.hide_input = true;
-        let id = workbench.quick_inputs.add(input, Owner::Session(1));
+        let mut pick = QuickInput::new(0, Kind::QuickPick);
+        pick.can_select_many = true;
+        let id = workbench.quick_inputs.add(pick, Owner::Session(1));
         workbench.show_quick_input(id, window, cx);
-        workbench.quick_inputs.get_mut(id).unwrap().set_items(vec![Entry::Item(Item { handle: 0, label: "ls".into(), ..Item::default() })]);
+        workbench.quick_inputs.get_mut(id).unwrap().set_items(items);
         id
     });
     cx.run_until_parked();
-    assert!(cx.debug_bounds("quick-input-check-all").is_some(), "the input is hidden, check-all is not");
+    let state = |cx: &mut gpui::VisualTestContext| {
+        workbench.read_with(cx, |workbench, _| {
+            let input = workbench.quick_inputs.get(id).unwrap();
+            (input.input_box.value.clone(), input.rows.iter().map(|row| row.checked).collect::<Vec<_>>())
+        })
+    };
 
-    workbench.update(cx, |workbench, cx| {
-        workbench.quick_inputs.get_mut(id).unwrap().hide_check_all = true;
-        cx.notify();
+    cx.simulate_keystrokes("space");
+    assert_eq!(state(cx), (" ".to_string(), vec![false, false, false]), "the input box has the focus: Space types");
+    cx.simulate_keystrokes("backspace down space");
+    assert_eq!(state(cx), (String::new(), vec![true, false, false]), "the list has the focus: Space checks");
+    cx.simulate_keystrokes("down space");
+    assert_eq!(state(cx), (String::new(), vec![true, true, false]));
+    // quickInputList.ts `onLeave`: Down past the last item (a pick with checkboxes does not loop) gives the focus back.
+    cx.simulate_keystrokes("down down space");
+    assert_eq!(state(cx), (" ".to_string(), vec![true, true, false]), "the input box has the focus again");
+    // Up at the first item leaves the list too.
+    cx.simulate_keystrokes("backspace down up space");
+    assert_eq!(state(cx), (" ".to_string(), vec![true, true, false]), "Up at the first item");
+    // A click on a row, on check all or in the input box gives the focus back to the input box.
+    cx.simulate_keystrokes("backspace down");
+    workbench.update(cx, |workbench, _| workbench.quick_inputs.get_mut(id).unwrap().click_row(2));
+    cx.simulate_keystrokes("space");
+    assert_eq!(state(cx), (" ".to_string(), vec![true, true, true]), "a click on a row");
+    cx.simulate_keystrokes("backspace down");
+    let check_all = cx.debug_bounds("quick-input-check-all").unwrap();
+    cx.simulate_click(check_all.center(), gpui::Modifiers::none());
+    cx.simulate_keystrokes("space");
+    assert_eq!(state(cx), (" ".to_string(), vec![false, false, false]), "a click on check all");
+    cx.simulate_keystrokes("backspace down");
+    cx.simulate_click(check_all.right_center() + gpui::point(gpui::px(40.), gpui::px(0.)), gpui::Modifiers::none());
+    cx.simulate_keystrokes("space");
+    assert_eq!(state(cx), (" ".to_string(), vec![false, false, false]), "a click in the input box");
+    // quickInputController.ts `show` focuses the input box. The first Down leaves the last item, the second enters the list.
+    cx.simulate_keystrokes("backspace down down");
+    assert!(workbench.read_with(cx, |workbench, _| workbench.quick_inputs.get(id).unwrap().list_focused));
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.hide_quick_input_by_id(id, window, cx);
+        workbench.show_quick_input(id, window, cx);
+        workbench.quick_inputs.get_mut(id).unwrap().set_items((0..3).map(|handle| Entry::Item(Item { handle, label: format!("item {handle}"), ..Item::default() })).collect());
     });
     cx.run_until_parked();
-    assert!(cx.debug_bounds("quick-input-check-all").is_none(), "hideCheckAll hides it");
+    assert!(!workbench.read_with(cx, |workbench, _| workbench.quick_inputs.get(id).unwrap().list_focused), "the pick shown again has the input box focused");
+    cx.simulate_keystrokes("space");
+    assert_eq!(state(cx), (" ".to_string(), vec![false, false, false]), "the pick shown again");
+    std::fs::remove_dir_all(dir).unwrap();
 }

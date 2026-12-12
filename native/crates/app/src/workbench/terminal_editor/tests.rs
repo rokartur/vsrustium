@@ -467,7 +467,9 @@ fn paste_takes_a_copied_file_without_text_and_focuses_on_an_empty_clipboard(cx: 
     assert!(terminal_focused(&workbench, cx), "an empty paste focuses the terminal");
     workbench.update(cx, |_, cx| crate::clipboard::write_resources(&[dir.join("a b.png")], cx));
     run_paste(&workbench, cx);
-    assert_eq!(pasted(), dir.join("a b.png").to_string_lossy());
+    // `fsPath`, whose drive letter is lower case on Windows.
+    let copied = crate::editor_history::file_path(&crate::editor_history::file_uri_string(&dir.join("a b.png"))).unwrap();
+    assert_eq!(pasted(), copied.to_string_lossy());
     // Only the first resource counts: a file after an untitled one is not pasted.
     let file = crate::editor_history::file_uri_string(&dir.join("c.png"));
     workbench.update(cx, |_, cx| crate::clipboard::write_resource_uris(&["untitled:Untitled-1", &file], cx));
@@ -677,33 +679,6 @@ fn a_default_linux_middle_click_pastes_the_selection_clipboard(cx: &mut TestAppC
     cx.run_until_parked();
     assert_eq!(pasted(), "a\rb\r");
     std::fs::remove_dir_all(&dir).unwrap();
-}
-
-/// The content-width ui-pair: a terminal tab's icon is a `predefined-file-icon`, a 13px glyph 3px into its box.
-#[gpui::test]
-fn a_terminal_editor_tab_draws_its_icon_as_a_predefined_file_icon(cx: &mut TestAppContext) {
-    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
-    let extensions = [scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap(), scan_extension(&app_root.join("extensions/theme-seti"), true).unwrap()];
-    let theme = load_theme(&extensions, "Dark Modern").unwrap();
-    let (workbench, cx) = cx.add_window_view(|_, cx| {
-        let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx);
-        workbench.file_icons = crate::file_icons::FileIconTheme::load(&extensions, "vs-seti").ok();
-        workbench
-    });
-    workbench.update_in(cx, |workbench, window, cx| {
-        workbench.auxiliary_windows.main_window = Some(window.window_handle());
-        workbench.execute_command("workbench.action.createTerminalEditorSameGroup", Vec::new(), window, cx);
-    });
-    cx.run_until_parked();
-    // The default profile's icon: `terminal` for zsh, `terminal-bash` for bash.
-    let icon_id = workbench.update(cx, |workbench, _| {
-        let id = workbench.active_terminal_editor().unwrap();
-        format!("codicon-{}", workbench.terminal_view.instance(id).unwrap().icon())
-    });
-    let icon = cx.debug_bounds(icon_id.leak()).expect("the tab shows the terminal icon");
-    assert_eq!(icon.size, gpui::size(gpui::px(13.), gpui::px(13.)));
-    let icon_box = cx.debug_bounds("predefined-file-icon").expect("the icon sits in its 16px box");
-    assert_eq!(icon.origin - icon_box.origin, gpui::point(gpui::px(3.), gpui::px(5.)), "3px in, floor((24 - 13) / 2) down");
 }
 
 

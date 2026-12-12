@@ -2,7 +2,7 @@
 //! linesOperations.ts, clipboard.ts, multicursor.ts, folding.ts), so keybindings and
 //! `vscode.commands.executeCommand` run them.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Duration;
 
 use config::configuration::Overrides;
@@ -125,13 +125,16 @@ impl Workbench {
                         None => workbench.run_on_active_editor(command, cx),
                     }
                 }
-                // The implementations' priorities: DOM input 1000, explorer 110, custom editor and notebook 105.
+                // The implementations' priorities: DOM input 1000, explorer 110, custom editor and notebook 105, webview 100.
                 false => workbench
                     .input_text_command(id, window, cx)
                     .or_else(|| workbench.explorer_undo(id, window, cx))
                     .or_else(|| workbench.custom_text_editor_undo(id, command, window, cx))
                     .or_else(|| workbench.notebook_undo(id, window, cx))
-                    .unwrap_or(Outcome::done()),
+                    .unwrap_or_else(|| {
+                        workbench.run_in_webview(if id == "editor.action.selectAll" { "selectAll" } else { id }, &[]);
+                        Outcome::done()
+                    }),
             });
         }
         self.commands.register("type", |workbench, args, window, cx| {
@@ -301,13 +304,13 @@ impl Workbench {
         self.commands.register("cursorUndo", |workbench, _, _, cx| workbench.run_cursor_undo(false, cx));
         self.commands.register("cursorRedo", |workbench, _, _, cx| workbench.run_cursor_undo(true, cx));
         self.commands.register("editor.action.clipboardCopyAction", |workbench, args, window, cx| {
-            if workbench.run_in_context_menu_webview("copy", &args) {
+            if workbench.run_in_webview("copy", &args) {
                 return Outcome::done();
             }
             workbench.copy_to_clipboard(false, window, cx)
         });
         self.commands.register("editor.action.clipboardCutAction", |workbench, args, window, cx| {
-            if workbench.run_in_context_menu_webview("cut", &args) {
+            if workbench.run_in_webview("cut", &args) {
                 return Outcome::done();
             }
             workbench.copy_to_clipboard(true, window, cx)
@@ -339,11 +342,11 @@ impl Workbench {
         });
         // textMateTokenizationFeature.contribution.ts, which vscode-colorize-perf-tests times.
         self.commands.register("_workbench.colorizeTextMateTokens", |workbench, args, _, _| {
-            let path = args.first().and_then(|uri| uri["path"].as_str()).map(PathBuf::from);
-            let text = path.as_ref().and_then(|path| std::fs::read_to_string(path).ok());
-            let (Some(path), Some(text)) = (path, text) else {
-                let resource = args.first().and_then(|uri| uri["path"].as_str()).map_or("undefined".into(), |path| crate::editor::uri_string("file", Path::new(path)));
-                return Outcome::error(format!("Cannot resolve text model for resource {resource}"));
+            let Some(path) = args.first().filter(|uri| uri["path"].is_string()).map(|uri| PathBuf::from(crate::uri::json_fs_path(uri))) else {
+                return Outcome::error("Cannot resolve text model for resource undefined");
+            };
+            let Ok(text) = std::fs::read_to_string(&path) else {
+                return Outcome::error(format!("Cannot resolve text model for resource {}", crate::editor::uri_string("file", &path)));
             };
             let lines: Vec<&str> = text.split("\r\n").flat_map(|line| line.split(['\r', '\n'])).collect();
             let language = workbench.languages.language_of(&path, lines[0]);
@@ -380,7 +383,7 @@ impl Workbench {
             Outcome::done()
         });
         self.commands.register("editor.action.clipboardPasteAction", |workbench, args, window, cx| {
-            if workbench.run_in_context_menu_webview("paste", &args) {
+            if workbench.run_in_webview("paste", &args) {
                 return Outcome::done();
             }
             if !workbench.editor_focus.is_focused(window) {
