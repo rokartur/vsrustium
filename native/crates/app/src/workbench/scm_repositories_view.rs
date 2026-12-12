@@ -208,7 +208,7 @@ impl Workbench {
     pub(super) fn sync_scm_repository_menus(&mut self) {
         let prefix = "workbench.scm.action.toggleRepositoryVisibility.";
         self.menus.retain(|item| item.menu != MenuId::ScmRepositories || !matches!(&item.entry, crate::menus::Entry::Command { id, .. } if id.starts_with(prefix)));
-        let repositories: Vec<(u64, String)> = self.scm.model.providers.iter().filter(|provider| !provider.hidden).map(|provider| (provider.handle, self.scm_repository_name(provider))).collect();
+        let repositories: Vec<(u64, String)> = self.scm.model.providers.iter().map(|provider| (provider.handle, self.scm_repository_name(provider))).collect();
         for (handle, name) in repositories {
             let id = format!("{prefix}scm{handle}");
             if self.commands.get(&id).is_none() {

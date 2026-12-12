@@ -66,7 +66,7 @@ Each rule has a regression behind it. `port/notes.md` ("Benchmarks", "Scheduling
 
 ## How to measure
 
-Measure a release build. The debug profile builds the port's crates without optimization (`native/Cargo.toml`), so a debug build is much slower and points at the wrong places.
+Measure a release build. The debug profile builds the port's crates without optimization (`native/Cargo.toml`), so a debug build is much slower and points at the wrong places. The release profile links with fat LTO in one codegen unit: after an edit to `app`, a release build takes about 11 minutes on the Studio and the release test binary of the gates 16 to 21 (`port/notes.md`, "Build speed").
 
 - The whole app: `port/tools/bench`. Its header has the method. `port/results/benchmark.md` has the full command and how to read the numbers.
 - Frame times without a window: the ignored tests of [Budgets](#frame-times-measured-inside-tests), with `cargo gc test --release -p app -- --ignored <name> --nocapture`. They draw a real workbench without a GPU.
@@ -85,13 +85,14 @@ The machine is shared, and its load changes a time by about 30%. Check the load 
 | Scroll frames | `cargo gc test --release -p app -- --ignored scroll_frame_time --nocapture --test-threads=1` | A median or p95 is 8 ms or more. The same filter runs `app/src/workbench/scroll_frame_time.rs::terminal_typing_frame_time`: p95 per frame is 16 ms or more |
 | Render counts | `port/tools/cargo-test part_view` | A part draws that did not change |
 | Quick Open | `cargo gc test --release -p app -- --ignored quick_open_keystroke_time --nocapture` | Scoring 100,000 files takes 150 ms or more per keystroke |
+| Command Palette | `cargo gc test --release -p app -- --ignored command_palette_keystroke_time --nocapture` | Filtering the palette menu's commands while typing "toggle word wrap" takes 16 ms or more per keystroke |
 | Memory over a session | `port/tools/studio --lane 'port/tools/memory-soak'` with `MODE` browse, typing or all, after `port/tools/package-app` | The window process's footprint over the last 5 rounds is over 1.3 times that of rounds 3 to 7 (`port/notes.md`, issue 116) |
 
 `port/tools/bench-check.ts` reads the output of `port/tools/bench` and `port/budgets.json`. It prints each metric with its limit and exits 1 on a failure. `port/tools/bench-check.test.ts` shows it red on a planted regression.
 
 Where the gates run:
 
-- On the Studio, by hand, before a release and after a change to a hot path. The three timing gates need a release build and a quiet machine.
+- On the Studio, by hand, before a release and after a change to a hot path. The timing gates need a release build and a quiet machine.
 - In a CI run only the render counts can run, with the other tests. They count draws, so they do not depend on the speed of the runner.
 - Timing gates do not run on GitHub runners. A shared runner varies by more than the margins. A gate that fails at random gets ignored.
 

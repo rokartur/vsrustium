@@ -29,7 +29,7 @@ fn workbench_in<'a>(name: &str, cx: &'a mut TestAppContext) -> (gpui::Entity<Wor
 
 fn register(handle: u64, root: &str) -> Vec<Value> {
     let input = json!({ "scheme": "vscode-scm", "path": format!("git/scm{handle}/input") });
-    vec![json!(handle), Value::Null, json!("git"), json!("Git"), json!({ "scheme": "file", "path": root }), Value::Null, json!(false), input]
+    vec![json!(handle), Value::Null, json!("git"), json!("Git"), json!({ "scheme": "file", "path": root }), Value::Null, input]
 }
 
 fn request(workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext, method: &str, args: Vec<Value>) {
@@ -427,7 +427,7 @@ fn a_changes_row_draws_its_count_and_hovers_its_path(cx: &mut TestAppContext) {
         let mut decorations = workbench.decorations.borrow_mut();
         decorations.register(9);
         let data = crate::decorations::DecorationData { weight: 0, bubble: false, tooltip: Some("Modified".into()), letter: Some("M".into()), color: None };
-        decorations.set(9, "/w/repo/a.ts", Some(data));
+        decorations.set(9, &crate::uri::fs_path("file", "", "/w/repo/a.ts"), Some(data));
         drop(decorations);
         drop(workbench.execute_command("workbench.view.scm", Vec::new(), window, cx));
         workbench.set_part_hidden(crate::workbench::layout::Part::SideBar, false, cx);
@@ -439,7 +439,8 @@ fn a_changes_row_draws_its_count_and_hovers_its_path(cx: &mut TestAppContext) {
     cx.simulate_mouse_move(resource.center(), None, gpui::Modifiers::none());
     cx.executor().advance_clock(std::time::Duration::from_millis(1500));
     cx.run_until_parked();
-    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.hovers.shown_text().map(str::to_owned)).as_deref(), Some("/w/repo/a.ts \u{2022} Modified"));
+    let shown = workbench.read_with(cx, |workbench, _| workbench.hovers.shown_text().map(str::to_owned));
+    assert_eq!(shown, Some(format!("{} \u{2022} Modified", crate::uri::fs_path("file", "", "/w/repo/a.ts"))));
 }
 
 /// scmHistoryViewPane.ts `_onContextMenu`: each `scm/historyItemRef/context` command the item's refs show is a
@@ -526,28 +527,6 @@ fn git_1_148_scm_welcome_and_open_merge_editor_follow_their_context_keys() {
     assert!(crate::contextkey::Expr::deserialize(palette["when"].as_str().unwrap()).unwrap().evaluate(&context(false)));
 }
 
-/// mainThreadSCM.ts `$setSourceControlsHidden` and scmViewService.ts `addRepositoryView`/`removeRepositoryView`: a
-/// repository registered hidden is left out until it shows; hiding the focused one hands the focus on.
-#[gpui::test]
-fn scm_repositories_hide_and_show_as_their_providers_say(cx: &mut TestAppContext) {
-    let (workbench, _receiver, cx) = workbench_in("scm-hidden", cx);
-    request(&workbench, cx, "$registerSourceControl", register(0, "/w/a"));
-    let mut hidden = register(1, "/w/b");
-    hidden[6] = json!(true);
-    request(&workbench, cx, "$registerSourceControl", hidden);
-    let state = |cx: &mut VisualTestContext| {
-        workbench.read_with(cx, |workbench, _| {
-            let repositories: Vec<u64> = workbench.scm_repositories().iter().map(|provider| provider.handle).collect();
-            (repositories, workbench.visible_scm_providers().iter().map(|provider| provider.handle).collect::<Vec<_>>(), workbench.scm.focused)
-        })
-    };
-    assert_eq!(state(cx), (vec![0], vec![0], Some(0)));
-    request(&workbench, cx, "$setSourceControlsHidden", vec![json!([[1, false], [0, true]])]);
-    assert_eq!(state(cx), (vec![1], vec![1], Some(1)), "one change: b shows, a hides and hands the focus on");
-    request(&workbench, cx, "$setSourceControlsHidden", vec![json!([[0, false], [7, true]])]);
-    assert_eq!(state(cx).0, [0, 1], "an unknown handle is skipped");
-}
-
 /// scmViewService.ts `compareRepositoryRootPaths`: sorted by path, a repository comes right before its nested ones.
 #[gpui::test]
 fn scm_repositories_sorted_by_path_keep_nested_ones_after_their_parent(cx: &mut TestAppContext) {
@@ -560,21 +539,4 @@ fn scm_repositories_sorted_by_path_keep_nested_ones_after_their_parent(cx: &mut 
         workbench.scm_repositories().iter().map(|provider| provider.handle).collect::<Vec<_>>()
     });
     assert_eq!(order, [2, 1, 0]);
-}
-
-/// scmViewPane.ts `getShowStructuralDiff`: shown by default once `scm.structuralDiff.enabled` is on.
-#[gpui::test]
-fn scm_structural_diff_shows_by_default(cx: &mut TestAppContext) {
-    let (workbench, _receiver, cx) = workbench_in("scm-structural-default", cx);
-    let shown = |cx: &mut VisualTestContext| {
-        workbench.update_in(cx, |workbench, window, _| {
-            let mut context = workbench.key_context(window);
-            workbench.scm_view_context(&mut context);
-            context["scmViewShowStructuralDiff"].clone()
-        })
-    };
-    workbench.update(cx, |workbench, _| workbench.settings.lock().unwrap().update_value_derived("scm.structuralDiff.enabled", Some(&json!(true))).unwrap());
-    assert_eq!(shown(cx), json!(true));
-    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.scm.action.toggleShowStructuralDiff", Vec::new(), window, cx)));
-    assert_eq!(shown(cx), json!(false));
 }

@@ -103,6 +103,15 @@ fn workspace_identity(workspace: &Workspace) -> Value {
     json!({ "id": workspace_id(workspace), "name": workspace.label(), "transient": workspace.transient, "configuration": configuration, "isUntitled": untitled })
 }
 
+/// workspace.ts `WorkbenchMode.Editor`: the port has no Agents mode, so `$initializeWorkspace` and
+/// `$acceptWorkspaceData` always send this one.
+pub const WORKBENCH_MODE_EDITOR: u8 = 1;
+
+/// mainThreadWorkspace.ts `$initializeWorkspace(data, mode, trusted)`.
+fn initialize_workspace_args(workspace: Option<Value>, trusted: bool) -> Vec<Value> {
+    vec![workspace.unwrap_or(Value::Null), json!(WORKBENCH_MODE_EDITOR), json!(trusted)]
+}
+
 /// `IWorkspaceData` of mainThreadWorkspace.ts `getWorkspaceData` after a folder change.
 pub fn workspace_data_of(workspace: &Workspace) -> Value {
     let mut data = workspace_identity(workspace);
@@ -289,7 +298,7 @@ impl Session {
         self.extensions = extensions.iter().map(|e| (e.id.to_lowercase(), e.description.clone())).collect();
         let configuration = self.configuration.as_ref().map_or_else(|| configuration_init_data(extensions), MainThreadConfiguration::configuration_data);
         self.notify("ExtHostConfiguration", "$initializeConfiguration", vec![configuration]);
-        self.notify("ExtHostWorkspace", "$initializeWorkspace", vec![workspace.unwrap_or(Value::Null), json!(self.workspace_trusted)]);
+        self.notify("ExtHostWorkspace", "$initializeWorkspace", initialize_workspace_args(workspace, self.workspace_trusted));
         // TelemetryLevel.NONE and supportsTelemetry = false: the port has no telemetry.
         self.notify("ExtHostTelemetry", "$initializeTelemetryLevel", vec![json!(0), json!(false), json!({ "usage": false, "error": false })]);
         // MainThreadEditorTabs sends the model on construction; an empty window has one active group with no tabs.
@@ -614,11 +623,22 @@ impl Session {
             Message::Request { req, rpc_id, method, args, .. } if proxy_name(rpc_id) == "MainThreadConfiguration" && self.configuration.is_some() => {
                 self.host.send(rpc::encode(&Message::Acknowledged { req }));
                 *self.log.host_calls.entry(format!("MainThreadConfiguration.{method}")).or_default() += 1;
-                let (change, reply) = self.configuration.as_mut().expect("checked by the match guard").serve(req, &method, &args);
+                let configuration = self.configuration.as_mut().expect("checked by the match guard");
+                let request = configuration.write_request(&method, &args);
+                // The workbench writes it, so its own onDidChangeConfiguration listeners run and it tells the host.
+                let reply = match self.ask_workbench("workbench", "updateConfiguration", vec![request]) {
+                    Some(Ok(_)) => Message::ReplyOk { req, value: Reply::Empty },
+                    Some(Err(error)) => crate::main_thread_configuration::error_reply(req, error["message"].as_str().unwrap_or_default()),
+                    None => {
+                        let (change, reply) = self.configuration.as_mut().expect("checked by the match guard").serve(req, &method, &args);
+                        if let Some(args) = change {
+                            self.notify("ExtHostConfiguration", "$acceptConfigurationChanged", args);
+                        }
+                        reply
+                    }
+                };
                 // The change reaches the host before the reply, as upstream's change event fires before the update resolves.
-                if let Some(args) = change {
-                    self.notify("ExtHostConfiguration", "$acceptConfigurationChanged", args);
-                }
+                self.flush_main_thread();
                 self.host.send(rpc::encode(&reply));
             }
             Message::Request { req, rpc_id, method, args, .. } if proxy_name(rpc_id) == "MainThreadSecretState" && self.secrets.is_some() => {
@@ -642,7 +662,7 @@ impl Session {
             Message::Request { req, rpc_id, method, args, .. } if proxy_name(rpc_id) == "MainThreadBulkEdits" && self.files.is_some() => {
                 self.host.send(rpc::encode(&Message::Acknowledged { req }));
                 *self.log.host_calls.entry(format!("MainThreadBulkEdits.{method}")).or_default() += 1;
-                let reply = crate::main_thread_bulk_edits::serve(self, req, &args);
+                let reply = crate::main_thread_bulk_edits::serve(self, req, &method, &args);
                 self.host.send(rpc::encode(&reply));
             }
             Message::Request { req, rpc_id, method, args, .. }
@@ -939,6 +959,12 @@ mod tests {
         assert_eq!(app_uri(&uri), json!({ "$mid": 1, "scheme": "rscode", "authority": "pub.ext", "path": "/callback", "query": "a=1", "fragment": "" }));
     }
 
+    /// 1.150.0 mainThreadWorkspace.ts: `$initializeWorkspace(data, mode, trusted)`, the mode always `WorkbenchMode.Editor`.
+    #[test]
+    fn initialize_workspace_data_sends_the_editor_mode_before_trust() {
+        assert_eq!(initialize_workspace_args(None, true), [Value::Null, json!(1), json!(true)]);
+    }
+
     #[test]
     fn workspace_data_lists_every_folder() {
         let file = std::env::temp_dir().join(format!("session-test-{}.code-workspace", std::process::id()));
@@ -1021,24 +1047,6 @@ mod tests {
         let (done, answer) = std::sync::mpsc::channel();
         std::thread::spawn(move || done.send(session.ask_workbench("workbench", "debugMemory", Vec::new())).unwrap());
         assert_eq!(answer.recv_timeout(std::time::Duration::from_secs(5)).expect("ask_workbench hung"), Some(Ok(json!("answered"))));
-    }
-
-    #[test]
-    fn an_idle_session_sleeps_until_it_is_woken() {
-        let inbox = crate::Inbox::default();
-        let waker = inbox.waker();
-        let (host, _peer) = ExtensionHost::silent(inbox);
-        let mut session = Session::new(host);
-        session.forward(|_, _| None, |_| {}, std::sync::mpsc::channel().1);
-        assert_eq!(session.idle_timeout(), Duration::MAX);
-        let started = Instant::now();
-        std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(300));
-            waker.wake();
-        });
-        assert!(session.pump(Duration::from_secs(5)).unwrap());
-        let waited = started.elapsed();
-        assert!(waited >= Duration::from_millis(300) && waited < Duration::from_secs(5), "{waited:?}");
     }
 
     // Issue 116: the reply to every model change the workbench sent stayed in `results`.

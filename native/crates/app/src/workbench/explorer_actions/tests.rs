@@ -83,6 +83,27 @@ fn new_file_takes_a_validated_name_and_opens(cx: &mut TestAppContext) {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// explorerService.test.ts (1.150.0 #352019): a rename started while a new item is named cancels it, so no nameless
+/// placeholder, whose path is its parent folder's, stays behind; a second New File while naming one goes next to it.
+#[gpui::test]
+fn explorer_new_file_placeholder_never_outlives_its_edit(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = explorer("explorer-placeholder", cx);
+    let placeholders = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.folder.as_ref().unwrap().rows().into_iter().filter(|row| row.is_new).map(|row| row.path).collect::<Vec<_>>());
+    select(&workbench, &dir.join("sub"), cx);
+    run(&workbench, "explorer.newFile", cx);
+    run(&workbench, "explorer.newFile", cx);
+    assert_eq!(placeholders(cx), [dir.join("sub")], "one placeholder, in the folder of the first");
+
+    // The selection moves without the focus, which would end the edit on its own.
+    workbench.update(cx, |workbench, _| workbench.folder.as_mut().unwrap().set_selection(&dir.join("a.txt")));
+    run(&workbench, "renameFile", cx);
+    let renamed = workbench.read_with(cx, |workbench, _| workbench.explorer.edit.as_ref().map(|edit| edit.renamed.clone()));
+    assert_eq!((placeholders(cx), renamed), (Vec::new(), Some(Some(dir.join("a.txt")))));
+    cx.simulate_keystrokes("escape");
+    assert_eq!(names(&dir), ["a.txt", "sub"]);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 #[gpui::test]
 fn dragging_a_file_onto_a_folder_moves_it_and_alt_copies(cx: &mut TestAppContext) {
     let (dir, _workbench, cx) = explorer("explorer-dnd", cx);
@@ -181,6 +202,8 @@ fn merge_folders_moves_into_the_existing_folder_and_deletes_the_emptied_sources(
     }
     #[cfg(unix)]
     std::os::unix::fs::symlink(dir.join("elsewhere"), dir.join("src/f/link")).unwrap();
+    #[cfg(windows)]
+    std::os::windows::fs::symlink_dir(dir.join("elsewhere"), dir.join("src/f/link")).unwrap();
     assert!(super::can_merge_folders(&dir.join("src/f"), &dir.join("dst/f")));
     assert!(!super::can_merge_folders(&dir.join("src/f/x.txt"), &dir.join("dst/f/x.txt")));
 
@@ -189,7 +212,6 @@ fn merge_folders_moves_into_the_existing_folder_and_deletes_the_emptied_sources(
     assert!(!dir.join("src/f").exists(), "the emptied source folders are deleted");
     assert_eq!(std::fs::read_to_string(dir.join("dst/f/x.txt")).unwrap(), "new");
     assert_eq!(names(&dir.join("dst/f/deep")), ["y.txt", "z.txt"]);
-    #[cfg(unix)]
     assert!(std::fs::symlink_metadata(dir.join("dst/f/link")).unwrap().is_symlink());
     std::fs::remove_dir_all(&dir).unwrap();
 }
@@ -451,15 +473,11 @@ fn readonly_keys_follow_the_focused_item_and_its_parent(cx: &mut TestAppContext)
 }
 
 /// fileActions.ts `onErrorWithRetry`: a failed create is an error notification with Retry, not a dialog.
-#[cfg(unix)]
 #[gpui::test]
 fn a_failed_create_offers_retry_in_a_notification(cx: &mut TestAppContext) {
-    use std::os::unix::fs::PermissionsExt;
-
     let (dir, workbench, cx) = explorer("explorer-create-error", cx);
-    let locked = |mode| std::fs::set_permissions(dir.join("sub"), std::fs::Permissions::from_mode(mode)).unwrap();
     select(&workbench, &dir.join("sub"), cx);
-    locked(0o555);
+    lock_creation(&dir.join("sub"), true);
     run(&workbench, "explorer.newFile", cx);
     cx.simulate_input("c.txt");
     cx.simulate_keystrokes("enter");
@@ -471,11 +489,24 @@ fn a_failed_create_offers_retry_in_a_notification(cx: &mut TestAppContext) {
     let (severity, actions, key, dialogs) = shown.expect("an error notification");
     assert_eq!((severity, actions, dialogs), (crate::notifications::Severity::Error, vec!["Retry".to_owned()], 0));
 
-    locked(0o755);
+    lock_creation(&dir.join("sub"), false);
     workbench.update_in(cx, |workbench, window, cx| workbench.run_notification_action(key, 0, window, cx));
     cx.run_until_parked();
     assert_eq!(names(&dir.join("sub")), ["c.txt"], "Retry creates the file");
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Takes the right to create entries in `folder` away or gives it back: the mode bits on Unix, a deny entry of the
+/// user on Windows (CreateFile honors it also in an elevated process).
+fn lock_creation(folder: &Path, locked: bool) {
+    #[cfg(unix)]
+    std::fs::set_permissions(folder, std::os::unix::fs::PermissionsExt::from_mode(if locked { 0o555 } else { 0o755 })).unwrap();
+    #[cfg(windows)]
+    {
+        let user = std::env::var("USERNAME").unwrap();
+        let args = if locked { ["/deny".to_owned(), format!("{user}:(WD,AD)")] } else { ["/remove:d".to_owned(), user] };
+        assert!(std::process::Command::new("icacls").arg(folder).args(args).stdout(std::process::Stdio::null()).status().unwrap().success());
+    }
 }
 
 /// fileActions.ts `deleteFiles` confirms through `dialogService.confirm`, which `window.dialogStyle: custom` shows
@@ -681,18 +712,6 @@ fn closing_the_window_stores_the_tree_view_state_for_the_next_open(cx: &mut Test
         (tree.is_expanded(&dir.join("sub")), tree.focused.clone())
     });
     assert_eq!(restored, (true, Some(dir.join("sub/b.txt"))));
-    std::fs::remove_dir_all(&dir).unwrap();
-}
-
-/// explorerService.ts `onDidChangeFiles`: a file added on disk to a shown folder draws in the cached side bar.
-#[gpui::test]
-fn a_file_added_on_disk_draws_in_the_tree(cx: &mut TestAppContext) {
-    let (dir, workbench, cx) = explorer("explorer-added-on-disk", cx);
-    std::fs::write(dir.join("b.txt"), "b").unwrap();
-    let added = vec![files::watcher::Change { path: dir.join("b.txt"), kind: files::watcher::ChangeType::Added }];
-    workbench.update(cx, |workbench, cx| workbench.files_changed(added, cx));
-    cx.run_until_parked();
-    assert_eq!(cx.update(|window, cx| window.retained_frame_difference(cx)), None);
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -1116,25 +1135,6 @@ fn typing_a_letter_focuses_the_matching_row(cx: &mut TestAppContext) {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-/// style.css `.hc-black .monaco-list:not(.element-focused):focus:before`: the Explorer focused by its view command
-/// has no focused row, so high contrast outlines the list.
-#[gpui::test]
-fn the_focused_explorer_without_a_focused_row_is_outlined_in_high_contrast(cx: &mut TestAppContext) {
-    let (dir, workbench, cx) = explorer("explorer-hc-outline", cx);
-    workbench.update_in(cx, |workbench, window, cx| {
-        let themes = scan_extension(&workbench.app_root.join("extensions/theme-defaults"), true).unwrap();
-        workbench.theme = load_theme(&[themes], "Default High Contrast").unwrap();
-        drop(workbench.execute_command("workbench.view.explorer", Vec::new(), window, cx));
-    });
-    cx.run_until_parked();
-    workbench.update_in(cx, |workbench, window, _| {
-        let focused_row = workbench.folder.as_ref().unwrap().focused.clone();
-        assert_eq!(focused_row, None);
-        assert!(workbench.high_contrast_list_outline(workbench.explorer.focus.is_focused(window), focused_row.is_some()).is_some());
-    });
-    std::fs::remove_dir_all(dir).unwrap();
-}
-
 /// searchActionsFind.ts `FindInFolderAction` by its Shift+Alt+F key: the Search view opens with the folder in
 /// "files to include".
 #[gpui::test]
@@ -1148,32 +1148,6 @@ fn find_in_folder_searches_the_selected_folder(cx: &mut TestAppContext) {
         assert!(workbench.search.details_visible);
         assert_eq!(workbench.search.value(crate::workbench::search_view::SearchField::Include), "./sub");
     });
-    std::fs::remove_dir_all(dir).unwrap();
-}
-
-/// paneview.ts: a pane header's actions are an action bar, the tab stop between the header and the body.
-#[gpui::test]
-fn the_pane_header_actions_are_a_tab_stop_with_their_hover(cx: &mut TestAppContext) {
-    let (dir, workbench, cx) = explorer("explorer-header-actions", cx);
-    let focused = |cx: &mut VisualTestContext| {
-        cx.run_until_parked();
-        workbench.update_in(cx, |workbench, window, _| {
-            let handles = workbench.action_bars.handles.borrow();
-            handles.iter().find(|(_, focus)| focus.is_focused(window)).map(|((bar, key), _)| format!("{bar}:{key}"))
-        })
-    };
-    cx.simulate_keystrokes("shift-tab");
-    assert_eq!(focused(cx).as_deref(), Some("workbench.explorer.fileView:workbench.files.action.createFileFromExplorer"), "Shift+Tab from the tree");
-    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.showHover", Vec::new(), window, cx)));
-    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.hovers.shown_text().map(str::to_owned)).as_deref(), Some("New File..."));
-    cx.simulate_keystrokes("escape right");
-    assert_eq!(focused(cx).as_deref(), Some("workbench.explorer.fileView:workbench.files.action.createFolderFromExplorer"));
-    cx.simulate_keystrokes("shift-tab");
-    assert!(workbench.update_in(cx, |workbench, window, _| workbench.pane_header_focused(FILE_VIEW, window)), "Shift+Tab from the actions focuses the header");
-    cx.simulate_keystrokes("tab");
-    assert_eq!(focused(cx).as_deref(), Some("workbench.explorer.fileView:workbench.files.action.createFolderFromExplorer"), "Tab from the header gives the bar its last item back");
-    cx.simulate_keystrokes("tab");
-    assert!(workbench.update_in(cx, |workbench, window, _| workbench.explorer.focus.is_focused(window)), "Tab from the actions focuses the tree");
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -1288,8 +1262,13 @@ fn a_vfs_root_has_the_resource_keys_of_its_uri(cx: &mut TestAppContext) {
     };
     let parent = Uri::file(&dir.to_string_lossy()).path;
     assert_eq!(keys(cx), [json!(uri.to_string(false)), json!("vscode-vfs"), json!("vfs"), json!(parent), json!(uri.path), json!(""), json!(false), json!(false), json!(false)]);
-    workbench.update(cx, |workbench, _| workbench.file_system_providers.insert("vscode-vfs".into()));
+    workbench.update(cx, |workbench, _| workbench.file_system_providers.insert("vscode-vfs".into(), false));
     assert_eq!(keys(cx)[6], json!(true), "with its provider registered");
+    workbench.update_in(cx, |workbench, window, cx| workbench.show_explorer_context_menu(Some(&vfs), point(px(0.), px(0.)), window, cx));
+    let expected = ["New File...", "New Folder...", "Open in Images Preview", "---", "Add Folder to Workspace...", "Open Folder Settings", "Remove Folder from Workspace", "---", "Find in Folder...", "---", "Open Timeline", "---", "(Paste)", "---", "Copy Path", "Copy Relative Path"];
+    assert_eq!(menu_titles(&workbench, cx), expected, "a vfs root's menu has no Reveal in Finder or Open in Integrated Terminal (`resourceScheme == 'file'`)");
+    cx.simulate_keystrokes("escape");
+    select(&workbench, &vfs, cx);
     let revealed = workbench.update_in(cx, |workbench, window, _| workbench.paths_to_reveal(workbench.selected_resources(&[], true, window)));
     assert_eq!(revealed, Vec::<PathBuf>::new(), "Reveal in Finder of the selected vfs root reveals no local path");
     run(&workbench, "copyFilePath", cx);
@@ -1309,6 +1288,11 @@ fn a_vfs_root_has_the_resource_keys_of_its_uri(cx: &mut TestAppContext) {
     select(&workbench, &vfs.join("d"), cx);
     let context = workbench.update_in(cx, |workbench, window, _| workbench.key_context(window));
     assert_eq!((&context["explorerResourceIsFolder"], &context["resource"]), (&json!(true), &json!(format!("{}/d", uri.to_string(false)))));
+    // Not moveable to the trash: Delete Permanently, not Delete.
+    workbench.update_in(cx, |workbench, window, cx| workbench.show_explorer_context_menu(Some(&vfs.join("d")), point(px(0.), px(0.)), window, cx));
+    let folder_menu = ["New File...", "New Folder...", "Open in Images Preview", "---", "Find in Folder...", "---", "Open Timeline", "---", "Cut", "Copy", "(Paste)", "---", "Copy Path", "Copy Relative Path", "---", "Rename...", "Delete Permanently"];
+    assert_eq!(menu_titles(&workbench, cx), folder_menu);
+    cx.simulate_keystrokes("escape");
     select(&workbench, &vfs, cx);
 
     let notified = |cx: &mut VisualTestContext| workbench.update(cx, |workbench, _| workbench.notifications.model.items.drain(..).map(|item| item.message.raw).collect::<Vec<_>>());

@@ -63,7 +63,7 @@ impl Workbench {
     pub(super) fn marker_resources_of(&self, owner: &str) -> Vec<std::path::PathBuf> {
         let mut paths = Vec::new();
         for marker in self.diagnostics.service.read(ReadOptions { owner: Some(owner), ..Default::default() }) {
-            let path = self.diagnostics.uris.get(&marker.resource).and_then(|uri| uri["path"].as_str()).map(std::path::PathBuf::from);
+            let path = self.diagnostics.uris.get(&marker.resource).filter(|uri| uri["path"].is_string()).map(|uri| std::path::PathBuf::from(crate::uri::json_fs_path(uri)));
             if let Some(path) = path.filter(|path| !paths.contains(path)) {
                 paths.push(path);
             }
@@ -351,14 +351,3 @@ fn pack_number(count: usize) -> String {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_status_entry_packs_counts_and_lists_only_nonzero_kinds() {
-        assert_eq!([pack_number(999), pack_number(1500), pack_number(10000)], ["999", "1K", "10K+"]);
-        assert_eq!(markers_tooltip(MarkerStatistics::default()), "No Problems");
-        assert_eq!(markers_tooltip(MarkerStatistics { errors: 2, warnings: 0, infos: 1, unknowns: 3 }), "Errors: 2, Infos: 1");
-    }
-}

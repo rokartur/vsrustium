@@ -216,6 +216,11 @@ impl Watcher {
         Ok(())
     }
 
+    /// The requested paths of the watches, in no order.
+    pub fn roots(&self) -> Vec<PathBuf> {
+        self.watches.lock().unwrap().values().map(|watch| watch.root.clone()).collect()
+    }
+
     pub fn unwatch(&mut self, id: u64) {
         let mut watches = self.watches.lock().unwrap();
         // Under `watches`: `resume_appeared` inserts the root again while it holds them.
@@ -1329,7 +1334,6 @@ mod tests {
 
     /// nodejsWatcherLib.ts `onWatchedPathDeleted(requestResource)`: a watched folder's own deletion names the folder.
     #[test]
-    #[cfg_attr(windows, ignore = "notify's ReadDirectoryChangesW unwatches a deleted root without an event (rscode#199)")]
     fn a_deleted_watched_folder_reports_its_own_path() {
         let dir = std::env::temp_dir().join(format!("files-watch-own-folder-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);

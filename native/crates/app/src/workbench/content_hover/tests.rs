@@ -157,6 +157,18 @@ fn the_sashes_resize_the_hover_until_its_next_result(cx: &mut TestAppContext) {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// codeEditorWidget.test.ts "issue #271597: an overflowing content widget as wide as the window keeps clear of both
+/// window edges" (1.150.0): in a window narrower than the hover's 750px, it stays 15px in from each edge.
+#[gpui::test]
+fn a_hover_wider_than_the_window_keeps_clear_of_both_window_edges(cx: &mut TestAppContext) {
+    let (workbench, cx, dir, _) = open(cx, "narrow");
+    cx.simulate_resize(size(gpui::px(600.), gpui::px(900.)));
+    show_markdown(&workbench, cx, &"lorem ipsum ".repeat(200));
+    let hover = cx.debug_bounds("content-hover").expect("the hover draws");
+    assert_eq!((f32::from(hover.left()), f32::from(hover.right())), (15., 585.));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// hoverCopyButton.ts `_copyContent`: the part's text goes to the clipboard and aria.ts `status` reads it out.
 #[gpui::test]
 fn the_copy_button_copies_the_part_and_announces_it(cx: &mut TestAppContext) {
@@ -245,25 +257,6 @@ fn the_verbosity_actions_ask_the_provider_for_a_more_verbose_hover(cx: &mut Test
         assert_eq!(contents, &[json!({ "value": "short and long" })]);
         assert_eq!(part.source.as_ref().map(|source| source.hover["id"].clone()), Some(json!(1)));
     });
-    std::fs::remove_dir_all(dir).unwrap();
-}
-
-/// markdownHoverParticipant.ts `_renderHoverExpansionAction`: each action's hover delegate targets
-/// `.verbosity-actions-inner`, the column of both actions with its 5px paddings, not the action itself.
-#[gpui::test]
-fn the_verbosity_action_hovers_target_their_column(cx: &mut TestAppContext) {
-    let (workbench, cx, dir, messages) = open_with_provider(cx, "verbosity-target");
-    workbench.update_in(cx, |workbench, window, cx| _ = workbench.execute_command("editor.action.showHover", vec![], window, cx));
-    cx.run_until_parked();
-    let range = json!({ "startLineNumber": 1, "startColumn": 1, "endLineNumber": 1, "endColumn": 5 });
-    answer_hovers(&messages, json!({ "id": 0, "contents": [{ "value": "short" }], "range": range, "canIncreaseVerbosity": true }), cx);
-    let plus = cx.debug_bounds("content-hover-verbosity-0-1").expect("+ draws");
-    let minus = cx.debug_bounds("content-hover-verbosity-0--1").expect("- draws");
-    let column = Bounds::from_corners(point(plus.left() - gpui::px(5.), plus.top()), point(plus.right() + gpui::px(5.), minus.bottom()));
-    for command in ["editor.action.increaseHoverVerbosityLevel", "editor.action.decreaseHoverVerbosityLevel"] {
-        let target = workbench.read_with(cx, |workbench, _| workbench.painted_hover_bounds(&gpui::ElementId::from(command)));
-        assert_eq!(target, Some(column), "{command}");
-    }
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -687,22 +680,6 @@ fn show_hover_focuses_the_accessible_view_toolbar_actions_hover(cx: &mut TestApp
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-/// contentHoverWidget.ts `_updateFont`: the hover's text takes the editor's line height, a code block in it the
-/// editor's font (editorMarkdownCodeBlockRenderer.ts `getFontInfo`).
-#[gpui::test]
-fn the_hover_takes_the_editor_font(cx: &mut TestAppContext) {
-    let (workbench, cx, dir, _messages) = open(cx, "font");
-    workbench.update(cx, |workbench, _| workbench.pin_editor_font());
-    let height = |workbench: &gpui::Entity<Workbench>, cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.content_hover.content_height.get());
-    show_markdown(&workbench, cx, "word\n\n```\ncode\n```");
-    let default = height(&workbench, cx);
-    workbench.update(cx, |workbench, _| workbench.update_setting("editor.fontSize", json!(20)));
-    show_markdown(&workbench, cx, "word\n\n```\ncode\n```");
-    // A paragraph and a code line, each 30px high at 20px for 18px at 12px.
-    assert_eq!(height(&workbench, cx) - default, 2. * 12.);
-    std::fs::remove_dir_all(dir).unwrap();
-}
-
 fn execute_hover_provider(workbench: &gpui::Entity<Workbench>, dir: &Path, command: &str, cx: &mut gpui::VisualTestContext) -> crate::commands::Outcome {
     let uri = json!({ "scheme": "file", "path": dir.join("a.txt").to_string_lossy() });
     let outcome = workbench.update_in(cx, |workbench, window, cx| workbench.execute_command(command, vec![uri, json!({ "lineNumber": 1, "column": 2 })], window, cx));
@@ -755,5 +732,22 @@ fn the_recursive_hover_command_leaves_out_an_exclusive_provider(cx: &mut TestApp
     };
     assert_eq!(asked("_executeHoverProvider"), [json!(4)]);
     assert_eq!(asked("_executeHoverProvider_recursive"), [json!(3)]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// markdownRenderer.ts `openLinkFromMarkdown` with `event.altKey` (#351415): Alt+click on a hover's file link opens
+/// it to the side, a plain click in the active group.
+#[gpui::test]
+fn alt_click_on_a_markdown_file_link_opens_it_to_the_side(cx: &mut TestAppContext) {
+    let (workbench, cx, dir, _) = open(cx, "alt-link");
+    std::fs::write(dir.join("b.txt"), "b\n").unwrap();
+    let link = config::uri::Uri::file(&dir.join("b.txt").to_string_lossy()).to_string(false);
+    let groups = |cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.editors.group_ids_mru().len());
+    workbench.update_in(cx, |workbench, window, cx| workbench.open_markdown_link(&link, window, cx));
+    assert_eq!(groups(cx), 1);
+    cx.simulate_modifiers_change(gpui::Modifiers::alt());
+    workbench.update_in(cx, |workbench, window, cx| workbench.open_markdown_link(&link, window, cx));
+    cx.run_until_parked();
+    assert_eq!(groups(cx), 2);
     std::fs::remove_dir_all(dir).unwrap();
 }

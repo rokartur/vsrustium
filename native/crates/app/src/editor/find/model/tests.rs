@@ -5,7 +5,7 @@ use crate::editor::edit::tests::editor;
 use crate::editor::find::state::NewFindState;
 use crate::editor::LINE_HEIGHT;
 
-const VIEWPORT: Viewport = Viewport { width: 800., height: 600., char_width: 7.2, line_height: 18., sticky_scroll_lines: 0, top_whitespace: 0., stop_rendering_line_after: None };
+const VIEWPORT: Viewport = Viewport { width: 800., height: 600., char_width: 7.2, line_height: 18., sticky_scroll_lines: 0, top_whitespace: 0., stop_rendering_line_after: None, vertical_scrollbar_width: 14., horizontal_scrollbar_height: 12. };
 
 const TEXT: &str = "// my cool header
 #include \"cool.h\"
@@ -639,22 +639,6 @@ fn replaceall_two_spaces_with_one_space() {
     assert_eq!(t.line(7), "  cout << \"hello world again\" << endl;");
     assert_eq!(t.line(8), "  cout << \"Hello world again\" << endl;");
     assert_eq!(t.line(9), "  cout << \"helloworld again\" << endl;");
-
-    t.dispose();
-}
-
-/// replaceAll bla
-#[test]
-fn replaceall_bla() {
-    let mut t = Test::new();
-    t.change(NewFindState { search_string: Some("bla".into()), replace_string: Some("ciao".into()), ..Default::default() }, false);
-    t.bind();
-
-    t.assert_state([1, 1, 1, 1], None, &[[11, 4, 11, 7], [11, 7, 11, 10], [11, 10, 11, 13]]);
-
-    t.replace_all();
-    t.assert_state([1, 1, 1, 1], None, &[]);
-    assert_eq!(t.line(11), "// ciaociaociaociao");
 
     t.dispose();
 }

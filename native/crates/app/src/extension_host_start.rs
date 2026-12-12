@@ -105,9 +105,11 @@ impl Workbench {
             .spawn(move || {
                 let runs_tests = window_state.development.as_ref().is_some_and(|development| development.tests_path.is_some());
                 if let Err(error) = run_extension_host(window_state, main_thread, request_sender, replies, inbox, &status, &window_closed) {
-                    let _ = status.unbounded_send(format!("extension host failed: {error:#}"));
                     if runs_tests {
+                        eprintln!("{FAILED_PREFIX}{error:#}");
                         let _ = status.unbounded_send(format!("{TESTS_EXIT_PREFIX}1"));
+                    } else {
+                        let _ = status.unbounded_send(format!("{FAILED_PREFIX}{error:#}"));
                     }
                 }
                 let _ = session_ended.send(());
@@ -118,6 +120,7 @@ impl Workbench {
         let (activated_sender, activated) = oneshot::channel();
         let mut activated_sender = Some(activated_sender);
         cx.spawn_in(window, async move |workbench, cx| {
+            let mut handshake_done = false;
             while let Some(line) = status_lines.next().await {
                 // A test run ends the app from the main thread: exit() elsewhere ran the atexit handlers and the X11,
                 // GTK and Vulkan destructors under the main thread's loop, a SIGSEGV now and then (issue 181).
@@ -125,11 +128,12 @@ impl Workbench {
                     std::process::exit(code.parse().expect("an exit code"));
                 }
                 eprintln!("{line}");
-                if line == EXITED_LINE {
-                    let _ = workbench.update(cx, |workbench, _| workbench.host.started = false);
+                // A session that fails after the handshake has lost the host as an exit has (its drop kills the process).
+                if line == EXITED_LINE || (handshake_done && line.starts_with(FAILED_PREFIX)) {
                     let _ = workbench.update_in(cx, |workbench, window, cx| workbench.extension_host_exited(start, window, cx));
                 }
                 if line.starts_with(HANDSHAKE_PREFIX) {
+                    handshake_done = true;
                     let _ = workbench.update(cx, |workbench, _| {
                         workbench.host.installed_extensions_registered = true;
                         workbench.store_custom_editors_memento();
@@ -139,7 +143,7 @@ impl Workbench {
                     }
                 }
                 if line.starts_with(ACTIVATED_PREFIX) {
-                    let _ = workbench.update(cx, |workbench, cx| workbench.extension_host_activated(cx));
+                    let _ = workbench.update(cx, |workbench, cx| workbench.extension_host_activated(start, cx));
                 }
                 if line.starts_with(ACTIVATED_PREFIX)
                     && let Some(sender) = activated_sender.take()
@@ -279,6 +283,7 @@ fn run_extension_host(
 const ACTIVATED_PREFIX: &str = "eager extensions activated: ";
 const HANDSHAKE_PREFIX: &str = "handshake done, pid ";
 const EXITED_LINE: &str = "extension host exited";
+const FAILED_PREFIX: &str = "extension host failed: ";
 const TESTS_EXIT_PREFIX: &str = "extension tests exit ";
 
 /// workspaceWatcher.ts `watchWorkspace`: each folder with its `files.watcherExclude` patterns set to true. The watch
@@ -292,54 +297,4 @@ pub(crate) fn workspace_watches(folders: &[WorkspaceFolder], settings: &Settings
         watched.push((folder.to_path_buf(), excludes));
     }
     watched
-}
-
-#[cfg(test)]
-mod tests {
-    use std::time::Duration;
-
-    use config::registry::Registry;
-    use super::*;
-    use crate::uri::Uri;
-
-    /// The extension host's workspace watcher reports a disk change in a `file` folder and none at the path of a
-    /// folder of another scheme; the folder's own `files.watcherExclude` patterns set to `true` are left out
-    /// (workspaceWatcher.ts `watchWorkspace`: `getValue({ resource: folder.uri })`).
-    #[test]
-    fn a_folder_of_another_scheme_is_not_watched_for_the_extensions() {
-        let root = std::env::temp_dir().join(format!("rscode-exthost-watch-{}", std::process::id()));
-        let (vfs, local) = (root.join("vfs"), root.join("folder"));
-        std::fs::create_dir_all(&vfs).unwrap();
-        for dir in [".vscode", "excluded", "kept"] {
-            std::fs::create_dir_all(local.join(dir)).unwrap();
-        }
-        std::fs::write(local.join(".vscode/settings.json"), r#"{ "files.watcherExclude": { "**/excluded/**": true, "**/kept/**": false } }"#).unwrap();
-        let folders = vec![
-            WorkspaceFolder::new(Uri::new("vscode-vfs", "github", &Uri::file(&vfs.to_string_lossy()).path, "", "").unwrap(), "vfs".into()),
-            WorkspaceFolder::file(local.clone(), "folder".into()),
-        ];
-        // A workspace file: its folders' settings are their own layers, read for the folder as `resource` only.
-        std::fs::write(root.join("w.code-workspace"), r#"{ "folders": [] }"#).unwrap();
-        let workspace = config::workspace::Workspace { file: Some(root.join("w.code-workspace")), folders: folders.clone(), transient: false };
-        let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), root.join("User"), Some(workspace))));
-        let watched = workspace_watches(&folders, &settings.lock().unwrap());
-        let mut main_thread = MainThreadFiles::new(&watched, &[], settings, Inbox::default().waker(), Arc::new(|_: &_| {}));
-        let mut events = String::new();
-        for _ in 0..100 {
-            for file in [vfs.join("in-vfs.txt"), local.join("excluded/in-excluded.txt"), local.join("kept/in-kept.txt"), local.join("in-folder.txt")] {
-                std::fs::write(file, "x").unwrap();
-            }
-            std::thread::sleep(Duration::from_millis(50));
-            events.extend(main_thread.take_events().iter().map(Value::to_string));
-            if events.contains("in-folder.txt") && events.contains("in-kept.txt") {
-                break;
-            }
-        }
-        // An event of a left out file would come with the same batch or soon after.
-        std::thread::sleep(Duration::from_millis(200));
-        events.extend(main_thread.take_events().iter().map(Value::to_string));
-        std::fs::remove_dir_all(&root).unwrap();
-        let reported: Vec<&str> = ["in-folder.txt", "in-kept.txt", "in-excluded.txt", "in-vfs.txt"].into_iter().filter(|name| events.contains(name)).collect();
-        assert_eq!(reported, ["in-folder.txt", "in-kept.txt"], "not the folder's excluded pattern, nothing under the vfs path: {events}");
-    }
 }

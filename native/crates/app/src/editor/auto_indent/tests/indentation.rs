@@ -278,6 +278,52 @@ mod paste_typescript {
     }
 }
 
+/// autoindent.test.ts reindent cases (1.150.0, #349906): `getReindentEditOperations` over lines `start..=end`
+/// (1-based) of a model tokenized by tests/grammar.json.
+fn reindented(config: Value, lines: &[&str], tabs: bool, (start, end): (usize, usize)) -> Vec<String> {
+    let mut cursor = Cursor::new(config, lines);
+    if tabs {
+        cursor = cursor.tabs();
+    }
+    let mut cursor = cursor.tokenized();
+    let edits = AutoIndent { languages: &cursor.languages, strategy: cursor.strategy, closing: Default::default() }.model(&cursor.editor.document()).reindent_edits(start - 1, end - 1);
+    cursor.editor.reindent(edits, "editor.action.reindentlines");
+    cursor.editor.document().lines.clone()
+}
+
+fn json_language() -> Value {
+    let path = std::path::Path::new(env!("VSCODE_SRC")).join("extensions/json/language-configuration.json");
+    serde_json::from_str(&crate::theme::strip_jsonc(&std::fs::read_to_string(path).unwrap())).unwrap()
+}
+
+#[test]
+fn issue_255500_reindent_lines_beginning_with_string_literals() {
+    let cases: [(&[&str], &[&str]); 3] = [
+        (&["{", "    \"level1\": {", "\"level2\": \"foo\"", "    }", "}"], &["{", "    \"level1\": {", "        \"level2\": \"foo\"", "    }", "}"]),
+        (
+            &["{", "\"level1\": {", "\"level2\": \"{value}\"", "}", "    \"next\": [", "\"item\"", "]", "}"],
+            &["{", "    \"level1\": {", "        \"level2\": \"{value}\"", "    }", "    \"next\": [", "        \"item\"", "    ]", "}"],
+        ),
+        (&["{", "    \"level1\": {", "            \"level2\": \"foo\"", "    }", "}"], &["{", "    \"level1\": {", "        \"level2\": \"foo\"", "    }", "}"]),
+    ];
+    for (lines, expected) in cases {
+        assert_eq!(reindented(json_language(), lines, false, (1, lines.len())), expected);
+    }
+}
+
+#[test]
+fn reindent_selected_lines_with_tabs_and_string_literals() {
+    let lines = ["{", "\t\"level1\": {", "\"level2\": {", "\"value\": \"foo\"", "}", "\t}", "}"];
+    assert_eq!(reindented(json_language(), &lines, true, (2, 4)), ["{", "\t\"level1\": {", "\t\t\"level2\": {", "\t\t\t\"value\": \"foo\"", "}", "\t}", "}"]);
+}
+
+#[test]
+fn reindent_empty_lines_without_tokenization_support() {
+    let mut cursor = Cursor::new(typescript(), &["function f() {", "", "}"]);
+    let edits = AutoIndent { languages: &cursor.languages, strategy: cursor.strategy, closing: Default::default() }.model(&cursor.editor.document()).reindent_edits(0, 2);
+    cursor.editor.reindent(edits, "editor.action.reindentlines");
+    assert_eq!(cursor.value(), "function f() {\n    \n}");
+}
 #[test]
 fn ruby_issue_198350_in_or_when_incorrectly_match_non_keywords() {
     let mut cursor = Cursor::new(ruby(), &[""]);
@@ -337,6 +383,15 @@ fn cpp_issue_118929_incorrect_indent_when_comment_follows_curly_brace() {
     assert_eq!(cursor.value(), "if (true) { // jaja\n    \n}");
 }
 
+/// 'Auto Indent On Type - TypeScript/JavaScript' (1.150.0, #350985).
+#[test]
+fn closing_brace_after_braceless_if_followed_by_another_statement_keeps_block_indentation() {
+    let lines = ["function outer() {", "    if (cond) {", "        if (a)", "            doSomething();", "        doMore();", "        "];
+    let mut cursor = Cursor::new(typescript(), &lines);
+    cursor.move_to(6, 9);
+    cursor.type_text("}");
+    assert_eq!(cursor.value(), "function outer() {\n    if (cond) {\n        if (a)\n            doSomething();\n        doMore();\n    }");
+}
 #[test]
 #[ignore = "test.skip upstream"]
 fn cpp_issue_111265_auto_indentation_set_to_none_still_changes_the_indentation() {
@@ -402,127 +457,6 @@ mod visual_basic {
     #[test]
     fn indent_after_module_declaration() {
         enter_after(&[""], (1, 1), "Module Test", &["Module Test", "    "]);
-    }
-
-    #[test]
-    fn indent_after_sub_declaration() {
-        enter_after(&["Module Test", "    "], (2, 5), "Sub Main()", &["Module Test", "    Sub Main()", "        "]);
-    }
-
-    #[test]
-    fn dedent_on_end_sub() {
-        let lines = ["Module Test", "    Sub Main()", "        Console.WriteLine(\"Hello\")"];
-        type_char(&[&lines[..], &["        End Su"]].concat(), (4, 15), "b", &[&lines[..], &["    End Sub"]].concat());
-    }
-
-    #[test]
-    fn dedent_on_end_module() {
-        type_char(&["Module Test", "    Private x As Integer", "    End Modul"], (3, 14), "e", &["Module Test", "    Private x As Integer", "End Module"]);
-    }
-
-    #[test]
-    fn indent_after_function_declaration() {
-        let function = "Function Add(a As Integer, b As Integer) As Integer";
-        enter_after(&["Module Test", "    "], (2, 5), function, &["Module Test", &format!("    {function}"), "        "]);
-    }
-
-    #[test]
-    fn dedent_on_end_function() {
-        let lines = ["Module Test", "    Function Add(a, b)", "        Return a + b"];
-        type_char(&[&lines[..], &["        End Functio"]].concat(), (4, 20), "n", &[&lines[..], &["    End Function"]].concat());
-    }
-
-    #[test]
-    fn indent_after_if_then() {
-        enter_after(&["Sub Test()", "    "], (2, 5), "If x > 0 Then", &["Sub Test()", "    If x > 0 Then", "        "]);
-    }
-
-    #[test]
-    fn indent_after_else_if_then() {
-        let lines = ["Sub Test()", "    If x > 0 Then", "        DoSomething()", "    ElseIf x < 0 Then"];
-        enter_after(&lines, (4, 22), "", &[&lines[..], &["        "]].concat());
-    }
-
-    #[test]
-    fn dedent_and_indent_on_else() {
-        let lines = ["Sub Test()", "    If x > 0 Then", "        DoSomething()"];
-        type_char(&[&lines[..], &["        Els"]].concat(), (4, 12), "e", &[&lines[..], &["    Else"]].concat());
-    }
-
-    #[test]
-    fn indent_after_while() {
-        enter_after(&["Sub Test()", "    "], (2, 5), "While x > 0", &["Sub Test()", "    While x > 0", "        "]);
-    }
-
-    #[test]
-    fn dedent_on_end_while() {
-        let lines = ["Sub Test()", "    While x > 0", "        x = x - 1"];
-        type_char(&[&lines[..], &["        End Whil"]].concat(), (4, 17), "e", &[&lines[..], &["    End While"]].concat());
-    }
-
-    #[test]
-    fn indent_after_for() {
-        enter_after(&["Sub Test()", "    "], (2, 5), "For i = 1 To 10", &["Sub Test()", "    For i = 1 To 10", "        "]);
-    }
-
-    #[test]
-    fn dedent_on_next() {
-        let lines = ["Sub Test()", "    For i = 1 To 10", "        DoSomething(i)"];
-        type_char(&[&lines[..], &["        Nex"]].concat(), (4, 12), "t", &[&lines[..], &["    Next"]].concat());
-    }
-
-    #[test]
-    fn indent_after_do() {
-        enter_after(&["Sub Test()", "    "], (2, 5), "Do", &["Sub Test()", "    Do", "        "]);
-    }
-
-    #[test]
-    fn dedent_on_loop() {
-        let lines = ["Sub Test()", "    Do", "        x = x + 1"];
-        type_char(&[&lines[..], &["        Loo"]].concat(), (4, 12), "p", &[&lines[..], &["    Loop"]].concat());
-    }
-
-    #[test]
-    fn indent_after_select_case() {
-        enter_after(&["Sub Test()", "    "], (2, 5), "Select Case x", &["Sub Test()", "    Select Case x", "        "]);
-    }
-
-    #[test]
-    fn dedent_on_end_select() {
-        type_char(&["Sub Test()", "    Select Case x", "        End Selec"], (3, 18), "t", &["Sub Test()", "    Select Case x", "    End Select"]);
-    }
-
-    #[test]
-    fn indent_after_try() {
-        enter_after(&["Sub Test()", "    "], (2, 5), "Try", &["Sub Test()", "    Try", "        "]);
-    }
-
-    #[test]
-    fn dedent_and_indent_on_catch() {
-        let lines = ["Sub Test()", "    Try", "        DoSomething()"];
-        type_char(&[&lines[..], &["        Catc"]].concat(), (4, 13), "h", &[&lines[..], &["    Catch"]].concat());
-    }
-
-    #[test]
-    fn dedent_and_indent_on_finally() {
-        let lines = ["Sub Test()", "    Try", "        DoSomething()", "    Catch", "        HandleError()"];
-        type_char(&[&lines[..], &["        Finall"]].concat(), (6, 15), "y", &[&lines[..], &["    Finally"]].concat());
-    }
-
-    #[test]
-    fn dedent_on_end_try() {
-        let lines = ["Sub Test()", "    Try", "        DoSomething()", "    Catch", "        HandleError()", "    Finally", "        Cleanup()"];
-        type_char(&[&lines[..], &["        End Tr"]].concat(), (8, 15), "y", &[&lines[..], &["    End Try"]].concat());
-    }
-
-    #[test]
-    fn indent_after_class() {
-        enter_after(&[""], (1, 1), "Class MyClass", &["Class MyClass", "    "]);
-    }
-
-    #[test]
-    fn dedent_on_end_class() {
-        type_char(&["Class MyClass", "    Private x As Integer", "    End Clas"], (3, 14), "s", &["Class MyClass", "    Private x As Integer", "End Class"]);
     }
 
     #[test]

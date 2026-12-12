@@ -64,6 +64,10 @@ impl Languages {
     pub fn new(extensions: &[ScannedExtension]) -> Self {
         let mut languages = Languages { associations: Vec::new(), ids: Vec::new(), names: HashMap::new(), lowercase_names: HashMap::new(), off_side: HashMap::new(), folding_markers: HashMap::new(), block_comments: HashMap::new(), line_comments: HashMap::new(), first_lines: Vec::new(), grammars: textmate::Registry::default(), brackets: HashMap::new(), rules: HashMap::new(), file_configurations: HashMap::new(), api_configurations: Vec::new() };
         languages.register(&serde_json::json!({ "id": PLAINTEXT, "extensions": [".txt"], "aliases": ["Plain Text", "text"] }), None);
+        // languageConfigurationRegistry.ts registers plaintext's configuration itself.
+        let pairs = ["{}", "[]", "()", "<>", "\"\"", "''", "``"].map(|pair| serde_json::json!({ "open": &pair[..1], "close": &pair[1..] }));
+        let plaintext = serde_json::json!({ "brackets": [["(", ")"], ["[", "]"], ["{", "}"]], "surroundingPairs": pairs, "colorizedBracketPairs": [], "folding": { "offSide": true } });
+        languages.configure(PLAINTEXT, &plaintext);
         // files.contribution.ts: BINARY_TEXT_FILE_MODE, the language of a binary file opened as text anyway.
         languages.register(&serde_json::json!({ "id": BINARY_TEXT_FILE_MODE, "aliases": ["Binary"], "mimetypes": ["text/x-code-binary"] }), None);
         for extension in extensions {

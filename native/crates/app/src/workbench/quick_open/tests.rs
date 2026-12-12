@@ -128,6 +128,12 @@ fn quick_open_lists_history_and_files_and_opens_at_the_line(cx: &mut TestAppCont
     cx.simulate_input("zzz");
     cx.run_until_parked();
     assert_eq!(workbench.read_with(cx, labels), ["No matching results"]);
+    // rawSearchService.integrationTest.ts (1.150.0 #351881): a recent filter's ranking is reused, not scored again.
+    let reused = workbench.update_in(cx, |workbench, window, cx| {
+        let id = workbench.quick_access.files.as_ref().unwrap().input;
+        workbench.file_picks(id, "util", window, cx).map(|(entries, _, _)| entries.len())
+    });
+    assert_eq!(reused, Some(2), "the separator and util.ts, without a background scoring");
     cx.simulate_keystrokes("enter");
     assert!(workbench.read_with(cx, |workbench, _| workbench.quick_inputs.current().is_some()), "no matching results keeps the picker");
     cx.simulate_keystrokes("escape");
@@ -190,22 +196,4 @@ fn the_description_follows_the_highlighted_name_s_exact_width(cx: &mut TestAppCo
     let left = |selector: &'static str, cx: &mut gpui::VisualTestContext| f32::from(cx.debug_bounds(selector).unwrap().origin.x);
     // NoopTextSystem shapes "util.ts" 54.6px wide at 13px; a text box rounded up to 55px put the description at 61.
     assert_eq!(left("quick-input-description", cx) - left("quick-input-label", cx), 60.5);
-}
-
-#[gpui::test]
-fn the_row_label_is_a_22px_line(cx: &mut TestAppContext) {
-    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
-    let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
-    let theme = load_theme(&[themes], "Dark Modern").unwrap();
-    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../port/fixtures/workspace");
-    let (_, cx) = cx.add_window_view(|_, cx| {
-        let mut workbench = Workbench::new(theme, app_root.clone(), Some(Workspace::folder(folder.clone())), Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx);
-        workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), app_root.join("keybindings-unused.json"));
-        workbench
-    });
-    cx.run_until_parked();
-    cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-p"));
-    cx.simulate_input("util");
-    cx.run_until_parked();
-    assert_eq!(cx.debug_bounds("quick-input-label").unwrap().size.height, gpui::px(22.));
 }

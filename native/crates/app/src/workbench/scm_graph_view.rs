@@ -290,7 +290,8 @@ impl Workbench {
         let generation = graph.generation;
         let call = self.host.call_cancellable("ExtHostSCM", "$provideHistoryItemChanges", vec![json!(handle), json!(item_id), json!(parent_id)]);
         cx.spawn(async move |workbench, cx| {
-            let changes = call.await.ok().and_then(Result::ok).and_then(|changes| changes.as_array().cloned()).unwrap_or_default();
+            let mut changes = call.await.ok().and_then(Result::ok).and_then(|changes| changes.as_array().cloned()).unwrap_or_default();
+            sort_history_item_changes(&mut changes);
             let _ = workbench.update(cx, |workbench, cx| {
                 let graph = &mut workbench.scm_graph;
                 if graph.generation == generation
@@ -392,7 +393,7 @@ impl Workbench {
         let icon = theme_icon(reference)?;
         let (foreground, background) = match reference.color {
             Some(color) => (self.color("scmGraph.historyItemHoverLabelForeground"), self.color(color)),
-            None => (self.color("foreground"), self.color("scmGraph.historyItemHoverDefaultLabelBackground")),
+            None => (self.color("scmGraph.historyItemHoverDefaultLabelForeground"), self.color("scmGraph.historyItemHoverDefaultLabelBackground")),
         };
         let icon_size = if icon == "git-branch" { 12. } else { 16. };
         Some(
@@ -413,10 +414,10 @@ impl Workbench {
     /// `HistoryItemChangeRenderer` in list mode: the graph columns, the file icon, the name and its folder.
     fn scm_history_change_row(&self, provider: &Provider, view_model: &HistoryItemViewModel, change_index: usize, change: &Value, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         let foreground = self.foreground_or("sideBar.foreground");
-        let path = std::path::PathBuf::from(change["uri"]["path"].as_str().unwrap_or_default());
+        let path = super::host_requests::uri_parts(&change["uri"]).map(|(_, path)| path).unwrap_or_default();
         let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        let root = provider.root_uri["path"].as_str().unwrap_or_default();
-        let folder = path.parent().and_then(|parent| parent.strip_prefix(root).ok()).map(|folder| folder.to_string_lossy().into_owned()).unwrap_or_default();
+        let root = super::host_requests::uri_parts(&provider.root_uri).map(|(_, path)| path).unwrap_or_default();
+        let folder = path.parent().and_then(|parent| parent.strip_prefix(&root).ok()).map(|folder| folder.to_string_lossy().into_owned()).unwrap_or_default();
         let language = self.languages.language_of(&path, "").to_string();
         let icon = self.file_icons.as_ref().and_then(|icons| icons.file_icon(&path, &language, self.theme.kind, 13., ROW_HEIGHT, foreground)).unwrap_or_else(|| div().w(px(16.)));
         let columns = &view_model.output_swimlanes;
@@ -616,6 +617,11 @@ pub(super) fn changes_request(view_model: &HistoryItemViewModel, refs: &CurrentR
 }
 
 /// The diff editor label of `SCMHistoryViewPane._onDidOpen`: `name (parent id) ↔ name (id)`.
+/// `SCMHistoryTreeSorter` in list mode: a commit's changes by `comparePaths`, as the Explorer sorts them.
+fn sort_history_item_changes(changes: &mut [Value]) {
+    changes.sort_by(|one, other| crate::search_model::compare_paths(one["uri"]["path"].as_str().unwrap_or_default(), other["uri"]["path"].as_str().unwrap_or_default()));
+}
+
 fn change_title(history_item: &HistoryItem, original: &Value, modified: &Value) -> String {
     let base_name = |uri: &Value| uri["path"].as_str().unwrap_or_default().rsplit('/').next().unwrap_or_default().to_string();
     let display_id = match history_item.id.as_str() {

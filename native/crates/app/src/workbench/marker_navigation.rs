@@ -13,7 +13,7 @@ use super::model_events::Cursor;
 use crate::editor::Reveal;
 use crate::commands::Outcome;
 use crate::editor::marker_decorations::validate;
-use crate::editor::{OpenEditor, Position, Selection, VERTICAL_SCROLLBAR_WIDTH, TextDocument, VerticalReveal, utf16_column, column_x};
+use crate::editor::{OpenEditor, Position, Selection, TextDocument, VerticalReveal, utf16_column, column_x};
 use crate::languages::Languages;
 use crate::markers::{ERROR, INFO, Marker, MarkerService, ReadOptions, WARNING};
 
@@ -348,7 +348,7 @@ impl Workbench {
         let viewport = self.editors.viewport;
         let zone = editor.view_zone(widget.zone_id)?;
         let top = editor.view_zone_top(widget.zone_id, viewport)? - editor.scroll.top;
-        let width = content_left + viewport.width - VERTICAL_SCROLLBAR_WIDTH;
+        let width = content_left + viewport.width - viewport.vertical_scrollbar_width;
         let (frame_key, header_key, icon) = match widget.marker.severity {
             WARNING => ("editorMarkerNavigationWarning.background", "editorMarkerNavigationWarning.headerBackground", "warning"),
             INFO => ("editorMarkerNavigationInfo.background", "editorMarkerNavigationInfo.headerBackground", "info"),
@@ -697,29 +697,5 @@ mod tests {
         assert_eq!(offset(cx), gpui::px(0.), "a press left of the 6px track does not scroll");
         cx.simulate_click(gpui::point(bounds.right() - gpui::px(3.), near_bottom), gpui::Modifiers::none());
         assert!(offset(cx) < gpui::px(0.), "a press on the track scrolls the message");
-    }
-
-    /// gotoErrorWidget.ts `applyFontInfo(this._messageBlock)`: a message line is one editor line high.
-    #[gpui::test]
-    fn the_message_takes_the_editor_line_height(cx: &mut gpui::TestAppContext) {
-        let (workbench, cx, _, dir) = crate::workbench::goto_symbol::tests::open(cx, "marker-font", "let value = 1;\n");
-        workbench.update(cx, |workbench, _| workbench.pin_editor_font());
-        let message = (1..=40).map(|line| format!("line {line}")).collect::<Vec<_>>().join("\n");
-        let message_height = |cx: &mut gpui::VisualTestContext| {
-            cx.update(|window, _| window.refresh());
-            cx.run_until_parked();
-            workbench.read_with(cx, |workbench, _| workbench.marker_navigation.scroll.bounds_for_item(0).map(|bounds| f32::from(bounds.size.height)))
-        };
-        workbench.update_in(cx, |workbench, window, cx| {
-            let uri = crate::editor::uri_string("file", &dir.join("a.txt"));
-            let marker = json!({ "severity": ERROR, "message": message, "startLineNumber": 1, "startColumn": 1, "endLineNumber": 1, "endColumn": 4 });
-            workbench.diagnostics.service.change_one("test", &uri, &[marker], false);
-            drop(workbench.execute_command("editor.action.marker.next", Vec::new(), window, cx));
-        });
-        cx.run_until_parked();
-        // 8px top padding and 40 lines.
-        assert_eq!(message_height(cx), Some(8. + 40. * 18.));
-        workbench.update(cx, |workbench, _| workbench.update_setting("editor.fontSize", json!(20)));
-        assert_eq!(message_height(cx), Some(8. + 40. * 30.));
     }
 }

@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     Animation, AnimationExt, AnyElement, AnyView, App, Bounds, BoxShadow, Context, DispatchPhase, ElementId, EntityId, FocusHandle, HitboxBehavior, MouseDownEvent, MouseMoveEvent, PathBuilder, Pixels, Point, Size, Task,
-    Rgba, TextRun, Window, canvas, div, point, prelude::*, px, rgba,
+    Rgba, SharedString, TextRun, Window, canvas, div, point, prelude::*, px, rgba,
 };
 use serde_json::Value;
 
@@ -254,13 +254,31 @@ impl Workbench {
     /// `hover_target` whose hover places against the bounds `placed_at` holds, a delegate's `target` override, over
     /// its parent's.
     fn hover_target_placed_at(&self, id: impl Into<ElementId>, content: HoverContent, options: HoverOptions, placed_at: Option<Rc<Cell<Option<Bounds<Pixels>>>>>) -> impl IntoElement {
+        self.hover_target_with(id, move |_, _| content.clone(), options, placed_at)
+    }
+
+    /// commentThreadHeader.ts: a text's hover with the whole text while it is cut off (`scrollWidth > clientWidth`),
+    /// none while it fits. The target fills the text's box and measures the text in its style.
+    pub(super) fn cut_off_text_hover(&self, id: impl Into<ElementId>, text: SharedString, options: HoverOptions) -> impl IntoElement {
+        let content = move |bounds: Bounds<Pixels>, window: &mut Window| {
+            let style = window.text_style();
+            let run = TextRun { len: text.len(), font: style.font(), color: style.color, background_color: None, underline: None, strikethrough: None };
+            let width = window.text_system().shape_line(text.clone(), style.font_size.to_pixels(window.rem_size()), &[run], None).width;
+            // Whole pixels, as the DOM's widths: the layout snaps the box to device pixels, under a fitting text's width.
+            HoverContent::Text(if f32::from(width).ceil() > f32::from(bounds.size.width).ceil() { text.to_string() } else { String::new() })
+        };
+        self.hover_target_with(id, content, options, None)
+    }
+
+    /// `hover_target_placed_at` whose content `content` decides as the target paints, from its bounds.
+    fn hover_target_with(&self, id: impl Into<ElementId>, content: impl Fn(Bounds<Pixels>, &mut Window) -> HoverContent + 'static, options: HoverOptions, placed_at: Option<Rc<Cell<Option<Bounds<Pixels>>>>>) -> impl IntoElement {
         let id = id.into();
         let painted = self.hovers.painted.clone();
         canvas(
             |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
             move |bounds, hitbox, window, _| {
                 let bounds = placed_at.as_ref().and_then(|placed_at| placed_at.get()).unwrap_or(bounds);
-                let target = HoverTarget { id: id.clone(), content: content.clone(), options, bounds, mouse_x: None };
+                let target = HoverTarget { id: id.clone(), content: content(bounds, window), options, bounds, mouse_x: None };
                 painted.borrow_mut().insert(id.clone(), (window.current_view(), target.clone()));
                 let pressed = hitbox.clone();
                 // Capture phase, as the reference's listeners: a target's own handlers may stop the event.
@@ -699,7 +717,7 @@ impl Workbench {
                         div()
                             .id("configure-preview-mode")
                             .cursor_pointer()
-                            .child(gpui::svg().external_path(gear.to_string_lossy().into_owned()).size(px(FONT_SIZE)).text_color(self.color("textLink.foreground")))
+                            .child(gpui::svg().external_path(gear.to_string_lossy().into_owned()).size(px(FONT_SIZE)).text_color(self.hover_link_color("textLink.foreground")))
                             .on_click(cx.listener(|workbench, _, window, cx| {
                                 workbench.dismiss_hover(cx);
                                 workbench.execute_command("workbench.action.openSettings", vec![serde_json::json!("workbench.editor.enablePreview")], window, cx);
@@ -736,7 +754,7 @@ impl Workbench {
                 span.focused = true;
             }
         }
-        let style = MarkdownStyle { font_size: FONT_SIZE, line_height: LINE_HEIGHT, foreground: self.foreground_or("editorHoverWidget.foreground"), action_handler: Some(Self::open_hover_link), code_foreground: None, code_background: Some(self.color("textCodeBlock.background")), selectable: false, code_font: None };
+        let style = MarkdownStyle { font_size: FONT_SIZE, line_height: LINE_HEIGHT, foreground: self.foreground_or("editorHoverWidget.foreground"), link_foreground: self.hover_link_color("textLink.foreground"), action_handler: Some(Self::open_hover_link), code_foreground: None, code_background: Some(self.color("textCodeBlock.background")), selectable: false, code_font: None };
         let measured = hover.measured.clone();
         let measure = canvas(
             move |bounds, window, cx| {
@@ -762,7 +780,7 @@ impl Workbench {
             .debug_selector(|| "hover-policy-action".into())
             .mr(px(16.))
             .cursor_pointer()
-            .text_color(self.color("textLink.foreground"))
+            .text_color(self.hover_link_color("textLink.foreground"))
             .child(POLICY_ACTION)
             .on_click(cx.listener(|workbench, _, window, cx| {
                 workbench.dismiss_hover(cx);
