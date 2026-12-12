@@ -46,7 +46,7 @@ fn open_multi_diff_editor_shows_every_file_and_collapses_them(cx: &mut TestAppCo
     let (names, rows, added) = workbench.read_with(cx, |workbench, _| {
         let names: Vec<String> = workbench.editors.editors.iter().map(|editor| workbench.editor_name(editor)).collect();
         let input = workbench.editors.active_multi_diff().unwrap();
-        let rows = input.files[0].rows(&workbench.editors.model("file", &dir.join("a.txt")).unwrap().document().lines, 5, true, &[], &[]);
+        let rows = input.files[0].rows(&workbench.editors.model("file", &dir.join("a.txt")).unwrap().document().lines, 5, true, false, &[], &[]);
         (names, rows, input.files[1].status())
     });
     assert_eq!(names, ["Changes (2 files)"]);
@@ -815,6 +815,51 @@ fn unchanged_bars_drag_and_the_breadcrumbs_reveal_their_symbol(cx: &mut TestAppC
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// multiDiffEditorConfiguration.test.ts 'registers the experimental variant setting' (#351636): `cards` is the default.
+/// Its `compact` diff editor (hideUnchangedRegionsFeature.ts `compactControl`) draws 40px disclosure placeholders whose
+/// row shows the whole region and, once it shows whole, stays to collapse it, as a press on its bar does.
+#[gpui::test]
+fn the_cards_variant_is_the_default_and_its_disclosure_toggles_the_region(cx: &mut TestAppContext) {
+    use crate::multi_diff_editor::Variant;
+    use gpui::{Modifiers, MouseButton};
+    let (dir, workbench, _receiver, cx) = workbench_in("multi-diff-cards", cx);
+    let lines: Vec<String> = (1..=100).map(|line| format!("line {line}")).collect();
+    std::fs::write(dir.join("d.txt"), lines.join("\n")).unwrap();
+    let mut changed = lines.clone();
+    changed[49] = "changed".into();
+    std::fs::write(dir.join("e.txt"), changed.join("\n")).unwrap();
+    let options = json!({ "title": "Changes", "resources": [{ "originalUri": file_uri(&dir.join("d.txt")), "modifiedUri": file_uri(&dir.join("e.txt")) }] });
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("_workbench.openMultiDiffEditor", vec![options], window, cx)));
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let (variant, height, line_height) = workbench.read_with(cx, |workbench, _| {
+        let line_height = workbench.multi_diff_line_height();
+        let file = &workbench.editors.active_multi_diff().unwrap().files[0];
+        (workbench.multi_diff_variant(), workbench.multi_diff_file_height(file, workbench.diff_side_by_side(), line_height), line_height)
+    });
+    assert_eq!(variant, Variant::CARDS);
+    assert_eq!(height, 40. + 2. * 40. + 7. * line_height, "the 40px header, two 40px placeholders and the change with three lines of context");
+
+    let region = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.editors.active_multi_diff().unwrap().files[0].unchanged[0]);
+    let click = |selector: &'static str, cx: &mut VisualTestContext| {
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        let at = cx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector} draws")).center();
+        cx.simulate_click(at, Modifiers::none());
+    };
+    click("multi-diff-hidden-0-0-toggle", cx);
+    assert!(region(cx).is_fully_revealed(), "the row shows the whole region");
+    click("multi-diff-hidden-0-0-toggle", cx);
+    assert_eq!(region(cx).hidden_modified().len(), 46, "the row of a region shown whole collapses it");
+    workbench.update(cx, |workbench, _| workbench.active_multi_diff_mut().unwrap().files[0].unchanged[0].show_all());
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let bar = cx.debug_bounds("multi-diff-hidden-0-0-top").expect("the bar of a region shown whole draws").center();
+    cx.simulate_mouse_down(bar, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(bar, MouseButton::Left, Modifiers::none());
+    assert_eq!(region(cx).hidden_modified().len(), 46, "a press on the bar of a region shown whole collapses it");
+    std::fs::remove_dir_all(dir).unwrap();
+}
 /// multiDiffEditorWithFileList.test.ts 'sets whether it offers the file list whenever it becomes the active editor of
 /// its group, and not while another editor of the group is' (#350080): the keys come from the active editor alone.
 #[gpui::test]

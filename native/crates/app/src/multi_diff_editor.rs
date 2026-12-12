@@ -18,11 +18,35 @@ use crate::editor::{OpenEditor, Position, Selection, split_query, uri_string, ur
 /// The scheme of a multi diff editor's tab entry; its `MultiDiffInput` names the models it shows.
 pub const MULTI_DIFF_EDITOR_SCHEME: &str = "multi-diff-editor";
 
-/// multiDiffEditorOptions.ts `noCards` variant (`multiDiffEditor.experimental.variant`'s default) `headerHeight`.
-pub const HEADER_HEIGHT: f32 = 32.;
+/// multiDiffEditorOptions.ts `getMultiDiffEditorVariantConfiguration` of `multiDiffEditor.experimental.variant`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Variant {
+    /// `cards`: the `multiDiffEditor-card` class and the `compact` diff editor variant (hideUnchangedRegionsFeature.ts
+    /// `compactControl`).
+    pub cards: bool,
+    pub header_height: f32,
+    /// Where the diff editor starts below the file's top: the header as drawn (style.css: the card header's 4px margin
+    /// and 32px content), the rest of `header_height` is left below the editor.
+    pub editor_top: f32,
+    pub content_bottom_padding: f32,
+    /// `horizontalInsets`, the same left and right.
+    pub inset: f32,
+    /// The unchanged region placeholder's view zone height (`PlaceholderViewZone`: 40 with `compactControl`, else 24).
+    pub placeholder_height: f32,
+}
 
-/// The `noCards` variant's `contentBottomPadding` below an expanded file.
-pub const CONTENT_BOTTOM_PADDING: f32 = 8.;
+impl Variant {
+    pub const CARDS: Variant = Variant { cards: true, header_height: 40., editor_top: 36., content_bottom_padding: 0., inset: 9., placeholder_height: 40. };
+    pub const NO_CARDS: Variant = Variant { cards: false, header_height: 32., editor_top: 32., content_bottom_padding: 8., inset: 0., placeholder_height: 24. };
+
+    /// The setting's value: `cards`, its default since 1.150.0 (#351636), or `noCards`.
+    pub fn of(setting: &Value) -> Variant {
+        match setting.as_str() {
+            Some("noCards") => Variant::NO_CARDS,
+            _ => Variant::CARDS,
+        }
+    }
+}
 
 /// The lines of a side without a resource: an empty model.
 pub static EMPTY_MODEL: [String; 1] = [String::new()];
@@ -287,8 +311,8 @@ impl MultiDiffInput {
 
 /// multiDiffEditorWidgetImpl.ts sticky header: the header's top in the list, at the viewport's top while the file
 /// scrolls under it, pushed up by the file's end.
-pub fn sticky_header_top(file_top: f32, file_height: f32, scroll_top: f32) -> f32 {
-    file_top + (scroll_top - file_top).clamp(0., (file_height - HEADER_HEIGHT).max(0.))
+pub fn sticky_header_top(file_top: f32, file_height: f32, scroll_top: f32, header_height: f32) -> f32 {
+    file_top + (scroll_top - file_top).clamp(0., (file_height - header_height).max(0.))
 }
 
 impl FileDiff {
@@ -368,7 +392,9 @@ impl FileDiff {
                 Row::Hidden { region, .. } => {
                     let region = &self.unchanged[region];
                     let range = if side == ZoneSide::Original { region.hidden_original() } else { region.hidden_modified() };
-                    hidden.push(range.start - 1..range.end - 1);
+                    if range.len() > 0 {
+                        hidden.push(range.start - 1..range.end - 1);
+                    }
                     placeholder_height
                 }
                 // A hidden last line's zones do not show (`showInHiddenAreas` false), only its room does.
@@ -444,7 +470,7 @@ impl FileDiff {
     /// inline each change's deleted lines above its inserted ones; the unchanged lines between, hidden regions as
     /// one placeholder row each. Each side's view zones (`additional_heights`) follow their line's row; a hidden line's
     /// are not shown (`showInHiddenAreas` false). Each side's `room` follows its last line, hidden or not.
-    pub fn rows(&self, original_lines: &[String], modified_count: usize, side_by_side: bool, original_zones: &[(usize, f32)], modified_zones: &[(usize, f32)]) -> Vec<Row> {
+    pub fn rows(&self, original_lines: &[String], modified_count: usize, side_by_side: bool, compact: bool, original_zones: &[(usize, f32)], modified_zones: &[(usize, f32)]) -> Vec<Row> {
         let mut rows = Vec::new();
         let last = (original_lines.len().checked_sub(1), modified_count.checked_sub(1));
         let mut room_left = self.room;
@@ -460,7 +486,7 @@ impl FileDiff {
                 false => zones,
             }
         };
-        for row in self.line_rows(original_lines, modified_count, side_by_side) {
+        for row in self.line_rows(original_lines, modified_count, side_by_side, compact) {
             rows.push(row);
             let Row::Line { original, modified } = row else { continue };
             let original_height = zones_after(original_zones, original, last.0, &mut room_left.0);
@@ -477,12 +503,12 @@ impl FileDiff {
         rows
     }
 
-    fn line_rows(&self, original_lines: &[String], modified_count: usize, side_by_side: bool) -> Vec<Row> {
+    fn line_rows(&self, original_lines: &[String], modified_count: usize, side_by_side: bool, compact: bool) -> Vec<Row> {
         let Some(computed) = &self.diff else { return Vec::new() };
         let mut rows = Vec::new();
         let (mut original, mut modified) = (1, 1);
         for stretch in range_alignment(&computed.diff, original_lines, side_by_side, &[], &[], 1.) {
-            self.push_unchanged(&mut rows, original, modified, stretch.modified.start - modified);
+            self.push_unchanged(&mut rows, original, modified, stretch.modified.start - modified, compact);
             let (original_len, modified_len) = (stretch.original.len(), stretch.modified.len());
             let line = |range: LineRange, offset: usize| (offset < range.len()).then_some(range.start - 1 + offset);
             if side_by_side {
@@ -495,24 +521,31 @@ impl FileDiff {
             }
             (original, modified) = (stretch.original.end, stretch.modified.end);
         }
-        self.push_unchanged(&mut rows, original, modified, (modified_count + 1).saturating_sub(modified));
+        self.push_unchanged(&mut rows, original, modified, (modified_count + 1).saturating_sub(modified), compact);
         rows
     }
 
     /// `count` unchanged lines from 1-based `original` and `modified`, a hidden region's lines as its placeholder.
-    fn push_unchanged(&self, rows: &mut Vec<Row>, original: usize, modified: usize, count: usize) {
+    /// hideUnchangedRegionsFeature.ts: with `compact` (`compactControl`) a fully revealed region keeps its placeholder,
+    /// after its top lines, to collapse it again.
+    fn push_unchanged(&self, rows: &mut Vec<Row>, original: usize, modified: usize, count: usize, compact: bool) {
+        let placeholder_at = |line: usize| self.unchanged.iter().enumerate().find(|(_, region)| region.hidden_modified().start == line && (compact || !region.is_fully_revealed()));
         let mut offset = 0;
         while offset < count {
             let line = modified + offset;
-            let hidden = self.unchanged.iter().enumerate().filter(|(_, region)| !region.is_fully_revealed()).find(|(_, region)| region.hidden_modified().start == line);
-            if let Some((region, hidden)) = hidden {
+            if let Some((region, hidden)) = placeholder_at(line) {
                 let lines = hidden.hidden_modified().len();
                 rows.push(Row::Hidden { region, lines });
-                offset += lines;
-                continue;
+                if lines > 0 {
+                    offset += lines;
+                    continue;
+                }
             }
             rows.push(Row::Line { original: Some(original - 1 + offset), modified: Some(line - 1) });
             offset += 1;
+        }
+        if let Some((region, _)) = placeholder_at(modified + count).filter(|(_, region)| region.is_fully_revealed()) {
+            rows.push(Row::Hidden { region, lines: 0 });
         }
     }
 }
@@ -545,8 +578,8 @@ mod tests {
     fn side_by_side_fills_the_shorter_side_and_inline_stacks_deleted_over_inserted() {
         let (original, modified) = (lines("a\nb\nc"), lines("a\nB\nx\nc"));
         let file = computed(&original, &modified);
-        assert_eq!(file.rows(&original, modified.len(), true, &[], &[]), vec![line(Some(0), Some(0)), line(Some(1), Some(1)), line(None, Some(2)), line(Some(2), Some(3))]);
-        assert_eq!(file.rows(&original, modified.len(), false, &[], &[]), vec![line(Some(0), Some(0)), line(Some(1), None), line(None, Some(1)), line(None, Some(2)), line(Some(2), Some(3))]);
+        assert_eq!(file.rows(&original, modified.len(), true, false, &[], &[]), vec![line(Some(0), Some(0)), line(Some(1), Some(1)), line(None, Some(2)), line(Some(2), Some(3))]);
+        assert_eq!(file.rows(&original, modified.len(), false, false, &[], &[]), vec![line(Some(0), Some(0)), line(Some(1), None), line(None, Some(1)), line(None, Some(2)), line(Some(2), Some(3))]);
     }
 
     #[test]
@@ -555,25 +588,25 @@ mod tests {
         let mut modified = original.clone();
         modified[9] = "changed".into();
         let mut file = computed(&original, &modified);
-        let rows = file.rows(&original, modified.len(), true, &[], &[]);
+        let rows = file.rows(&original, modified.len(), true, false, &[], &[]);
         // Lines 1-6 and 14-20 hide, 3 context lines on each side of line 10.
         assert_eq!(rows[0], Row::Hidden { region: 0, lines: 6 });
         assert_eq!(rows[1], line(Some(6), Some(6)));
         assert_eq!(rows[8], Row::Hidden { region: 1, lines: 7 });
         assert_eq!(rows.len(), 9);
         file.unchanged[0].show_all();
-        assert_eq!(file.rows(&original, modified.len(), true, &[], &[]).len(), 14);
+        assert_eq!(file.rows(&original, modified.len(), true, false, &[], &[]).len(), 14);
     }
 
     #[test]
     fn view_zones_follow_their_line_and_leave_the_rest_to_the_fill() {
         let (original, modified) = (lines("a\nb\nc"), lines("a\nB\nx\nc"));
         let file = computed(&original, &modified);
-        let rows = file.rows(&original, modified.len(), true, &[(2, 30.)], &[(2, 50.), (3, 10.)]);
+        let rows = file.rows(&original, modified.len(), true, false, &[(2, 30.)], &[(2, 50.), (3, 10.)]);
         assert_eq!(rows[2], Row::Zones { original: Some(1), modified: Some(1), height: 50. });
         assert_eq!(rows[4], Row::Zones { original: None, modified: Some(2), height: 10. });
         // Inline, the original has no comments controller (`isEditorInlineOriginal`).
-        let rows = file.rows(&original, modified.len(), false, &[], &[(2, 50.)]);
+        let rows = file.rows(&original, modified.len(), false, false, &[], &[(2, 50.)]);
         assert_eq!(rows[3], Row::Zones { original: None, modified: Some(1), height: 50. });
     }
 
@@ -582,14 +615,14 @@ mod tests {
         let (original, modified) = (lines("a\nb\nc"), lines("a\nB\nx\nc"));
         let mut file = computed(&original, &modified);
         file.room = (20., 40.);
-        let rows = file.rows(&original, modified.len(), true, &[], &[(4, 30.)]);
+        let rows = file.rows(&original, modified.len(), true, false, &[], &[(4, 30.)]);
         assert_eq!(rows.last(), Some(&Row::Zones { original: Some(2), modified: Some(3), height: 70. }));
         let original: Vec<String> = (1..=20).map(|line| format!("line {line}")).collect();
         let mut modified = original.clone();
         modified[9] = "changed".into();
         let mut file = computed(&original, &modified);
         file.room = (0., 40.);
-        let rows = file.rows(&original, modified.len(), true, &[], &[]);
+        let rows = file.rows(&original, modified.len(), true, false, &[], &[]);
         assert_eq!(rows[rows.len() - 2..], [Row::Hidden { region: 1, lines: 7 }, Row::Zones { original: None, modified: Some(19), height: 40. }]);
     }
 
@@ -599,21 +632,21 @@ mod tests {
         let mut file = FileDiff::new(None, side("/new.txt"), None);
         file.update((&EMPTY_MODEL, 0), (&modified, 1), DiffOptions::default(), 3, 3);
         assert_eq!(file.status(), Some("A"));
-        assert_eq!(file.rows(&EMPTY_MODEL, modified.len(), true, &[], &[]), vec![line(Some(0), Some(0)), line(None, Some(1))]);
+        assert_eq!(file.rows(&EMPTY_MODEL, modified.len(), true, false, &[], &[]), vec![line(Some(0), Some(0)), line(None, Some(1))]);
     }
 
     #[test]
     fn each_side_editor_gets_whitespace_where_its_side_has_no_line() {
         let (original, modified) = (lines("a\nb\nc"), lines("a\nB\nx\nc"));
         let file = computed(&original, &modified);
-        let rows = file.rows(&original, modified.len(), true, &[], &[]);
+        let rows = file.rows(&original, modified.len(), true, false, &[], &[]);
         assert_eq!(file.side_layout(&rows, ZoneSide::Original, &[], 18., 24.), (vec![(2, 18.)], vec![]));
         assert_eq!(file.side_layout(&rows, ZoneSide::Modified, &[], 18., 24.), (vec![], vec![]));
         // Inline the deleted line is whitespace in the modified editor.
-        let rows = file.rows(&original, modified.len(), false, &[], &[]);
+        let rows = file.rows(&original, modified.len(), false, false, &[], &[]);
         assert_eq!(file.side_layout(&rows, ZoneSide::Modified, &[], 18., 24.), (vec![(1, 18.)], vec![]));
         // A comment zone of 50 below modified line 2 stays; the original fills it with 50 less its own 30.
-        let rows = file.rows(&original, modified.len(), true, &[(2, 30.)], &[(2, 50.)]);
+        let rows = file.rows(&original, modified.len(), true, false, &[(2, 30.)], &[(2, 50.)]);
         assert_eq!(file.side_layout(&rows, ZoneSide::Modified, &[(2, 50.)], 18., 24.), (vec![], vec![]));
         assert_eq!(file.side_layout(&rows, ZoneSide::Original, &[(2, 30.)], 18., 24.), (vec![(2, 38.)], vec![]));
     }
@@ -624,7 +657,7 @@ mod tests {
         let mut modified = original.clone();
         modified[9] = "changed".into();
         let file = computed(&original, &modified);
-        let rows = file.rows(&original, modified.len(), true, &[], &[]);
+        let rows = file.rows(&original, modified.len(), true, false, &[], &[]);
         assert_eq!(file.side_layout(&rows, ZoneSide::Modified, &[], 18., 24.), (vec![(0, 24.), (13, 24.)], vec![0..6, 13..20]));
     }
 
@@ -663,8 +696,8 @@ mod tests {
 
     #[test]
     fn the_header_sticks_to_the_viewport_top_within_its_file() {
-        assert_eq!(sticky_header_top(100., 300., 0.), 100.);
-        assert_eq!(sticky_header_top(100., 300., 150.), 150.);
-        assert_eq!(sticky_header_top(100., 300., 1000.), 368.);
+        assert_eq!(sticky_header_top(100., 300., 0., 32.), 100.);
+        assert_eq!(sticky_header_top(100., 300., 150., 32.), 150.);
+        assert_eq!(sticky_header_top(100., 300., 1000., 32.), 368.);
     }
 }

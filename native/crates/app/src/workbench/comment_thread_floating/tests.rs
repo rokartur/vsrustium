@@ -2,6 +2,7 @@ use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px}
 use serde_json::{Value, json};
 
 use super::*;
+use crate::editor::VERTICAL_SCROLLBAR_WIDTH;
 use crate::workbench::goto_symbol::tests::open;
 
 fn floating(workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext) -> Option<(Option<Layout>, f32, f32, f32)> {
@@ -213,8 +214,9 @@ fn a_multi_diff_file_makes_room_for_its_floating_thread(cx: &mut TestAppContext)
 
     let modified = workbench.read_with(cx, |workbench, _| workbench.editors.active_multi_diff().unwrap().files[0].modified_editor.as_ref().unwrap().model_id);
     let line_height = crate::editor::LINE_HEIGHT;
-    // Lines 1-16 and 24-60 hide behind unchanged_regions_view.rs's 24px placeholders; line 22 is the sixth row.
-    let (code_top, content_bottom) = (24. + 5. * line_height, 24. + 7. * line_height);
+    // Lines 1-16 and 24-60 hide behind the cards variant's 40px disclosure placeholders; line 22 is the sixth row.
+    let placeholder = crate::multi_diff_editor::Variant::CARDS.placeholder_height;
+    let (code_top, content_bottom) = (placeholder + 5. * line_height, placeholder + 7. * line_height);
     let (layout, top, _, height) = floating_in(&workbench, Some(modified), cx).expect("a floating widget");
     assert!(layout.expect("placed at the first render").offset_top.is_none());
     assert_eq!(top, centered_top(code_top, code_top + line_height, height));
