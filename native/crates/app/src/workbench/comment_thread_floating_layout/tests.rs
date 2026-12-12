@@ -256,10 +256,25 @@ fn size_can_be_as_wide_as_the_editor_and_shows_as_wide_as_its_content_but_not_to
 
 #[test]
 fn default_width_starts_a_new_comment_wider_than_other_widgets_when_the_editor_has_room_for_it() {
-    assert_eq!(default_floating_widget_width(1000., 1000., false), 400.);
-    assert_eq!(default_floating_widget_width(1000., 1000., true), 500.);
-    assert_eq!(default_floating_widget_width(2000., 2000., true), 640.);
-    assert_eq!(default_floating_widget_width(500., 500., true), 320.);
+    assert_eq!(default_floating_widget_width(1000., 1000., false, None), 400.);
+    assert_eq!(default_floating_widget_width(1000., 1000., true, None), 500.);
+    assert_eq!(default_floating_widget_width(2000., 2000., true, None), 640.);
+    assert_eq!(default_floating_widget_width(500., 500., true, None), 320.);
+}
+
+/// commentThreadFloatingWidget.test.ts "starts out as wide as the user last chose, as far as the editor has room for it" (#350411).
+#[test]
+fn default_width_is_the_width_the_user_last_chose_as_far_as_the_editor_has_room_for_it() {
+    assert_eq!(default_floating_widget_width(1000., 1000., false, Some(700.)), 700.);
+    assert_eq!(default_floating_widget_width(1000., 1000., true, Some(280.)), 280.);
+    assert_eq!(default_floating_widget_width(1000., 600., true, Some(700.)), 600.);
+}
+
+/// commentThreadFloatingWidget.test.ts "is placed no taller than the height the user chose, as far as the editor has room for it" (#350411).
+#[test]
+fn max_height_is_the_height_the_user_chose_as_far_as_the_editor_has_room_for_it() {
+    let model = model();
+    assert_eq!([model.max_height(None), model.max_height(Some(500.)), model.max_height(Some(900.)), model.max_height(Some(30.))], [360., 500., 584., 64.]);
 }
 
 #[test]

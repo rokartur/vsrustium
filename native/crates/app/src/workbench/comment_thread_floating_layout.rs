@@ -155,9 +155,20 @@ pub(super) fn centered_top(code_top: f32, code_bottom: f32, height: f32) -> f32 
     ((code_top + code_bottom - height) / 2.).max(0.)
 }
 
-/// `getDefaultFloatingWidgetWidth`: the width a widget starts with in an editor whose code area is this wide, wider
-/// for a new comment.
-pub(super) fn default_floating_widget_width(editor_content_width: f32, available_width: f32, is_new_comment: bool) -> f32 {
+/// `IFloatingWidgetChosenSize` without `dockedHeight` (the port has no docked widgets): the size the user last resized a
+/// floating widget to, in each dimension the user resized one in; the widgets placed after that start out at it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct ChosenSize {
+    pub width: Option<f32>,
+    pub height: Option<f32>,
+}
+
+/// `getDefaultFloatingWidgetWidth`: the width a widget starts with in an editor whose code area is this wide: the
+/// width the user last chose as far as there is room, else one wider for a new comment.
+pub(super) fn default_floating_widget_width(editor_content_width: f32, available_width: f32, is_new_comment: bool, chosen_width: Option<f32>) -> f32 {
+    if let Some(chosen_width) = chosen_width {
+        return chosen_width.min(available_width);
+    }
     let (ratio, max_width) = if is_new_comment { (NEW_COMMENT_WIDTH_RATIO, NEW_COMMENT_MAX_WIDTH) } else { (DEFAULT_WIDTH_RATIO, DEFAULT_MAX_WIDTH) };
     clamp((editor_content_width * ratio).round(), DEFAULT_MIN_WIDTH, max_width).min(available_width)
 }
@@ -435,6 +446,15 @@ impl SizeModel {
     /// The tallest a widget sizes itself to without a chosen height, before its reply grows.
     pub fn max_auto_height(&self) -> f32 {
         MIN_HEIGHT.max((self.editor_size.height * AUTO_HEIGHT_RATIO).floor())
+    }
+
+    /// `getMaxHeight`: the tallest the widget is at the chosen height, as far as the editor has room, else
+    /// `max_auto_height`.
+    pub fn max_height(&self, chosen_height: Option<f32>) -> f32 {
+        match chosen_height {
+            Some(chosen) => MIN_HEIGHT.max(chosen.min(self.editor_size.height - 2. * EDGE_MARGIN)),
+            None => self.max_auto_height(),
+        }
     }
 
     /// The chosen height, or the content's; the reply's growth adds to it rather than taking from the comments.

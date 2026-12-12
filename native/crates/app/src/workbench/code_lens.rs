@@ -525,10 +525,18 @@ impl Workbench {
 
     /// A lens command runs; its failure is an error notification.
     pub(super) fn run_code_lens_command(&mut self, id: &str, args: Vec<Value>, window: &mut Window, cx: &mut Context<Self>) {
+        self.run_command_until_done(id, args, window, cx).detach();
+    }
+
+    /// `run_code_lens_command` as a task that ends when the command is done.
+    pub(super) fn run_command_until_done(&mut self, id: &str, args: Vec<Value>, window: &mut Window, cx: &mut Context<Self>) -> Task<()> {
         let outcome = self.execute_command(id, args, window, cx);
         let pending = match outcome {
-            Outcome::Ready(Ok(_)) => return,
-            Outcome::Ready(Err(error)) => return self.notify_error(error_message(&error)),
+            Outcome::Ready(Ok(_)) => return Task::ready(()),
+            Outcome::Ready(Err(error)) => {
+                self.notify_error(error_message(&error));
+                return Task::ready(());
+            }
             Outcome::Pending(pending) => pending,
         };
         cx.spawn(async move |workbench, cx| {
@@ -539,7 +547,6 @@ impl Workbench {
                 });
             }
         })
-        .detach();
     }
 
     /// `ShowLensesInCurrentLine`: a pick of the resolved lens commands on the cursor's line.

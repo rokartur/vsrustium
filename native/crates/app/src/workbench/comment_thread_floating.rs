@@ -10,7 +10,7 @@ use serde_json::Value;
 use super::Workbench;
 use super::comment_node::{REACTIONS_ROW, comment_text};
 use super::comment_thread_floating_layout::{
-    BesideLines, ContentHeights, ContentWidths, EDGE_MARGIN, Layout, MIN_HEIGHT, Obstacle, OutlineCorner, PlacementRequest, Point, Rect, Size, SizeModel, SizeRange, Span, centered_top, clamp, connector_points,
+    BesideLines, ChosenSize, ContentHeights, ContentWidths, EDGE_MARGIN, Layout, MIN_HEIGHT, Obstacle, OutlineCorner, PlacementRequest, Point, Rect, Size, SizeModel, SizeRange, Span, centered_top, clamp, connector_points,
     default_floating_widget_width, floating_widget_placement, is_in_the_way_of, placement_beside_lines, rects_intersect, reveal_scroll_top, rows_outline, width_beside_code,
 };
 use super::list_scroll::ListId;
@@ -97,6 +97,8 @@ struct Placed {
 #[derive(Default)]
 pub(super) struct FloatingWidgets {
     layouts: Vec<(String, Layout)>,
+    /// `CommentController._floatingWidgetChosenSize`: kept for the window's session.
+    chosen_size: ChosenSize,
     front: Option<WidgetKey>,
     gesture: Option<Gesture>,
 }
@@ -124,6 +126,10 @@ struct ResizeSession {
     height: f32,
     width_range: SizeRange,
     edges: [bool; 4],
+    /// The left or right edge moved, which chooses the width.
+    horizontal: bool,
+    /// The top or bottom edge moved, which chooses the height.
+    vertical: bool,
 }
 
 /// What the thread's content needs, measured once per frame: its widths and the parts of its height.
@@ -412,9 +418,10 @@ impl Item<'_> {
         self.floating.height
     }
 
-    fn lay_out_at_width(&mut self, width: f32, range: SizeRange) -> Size {
+    /// `_layOutAtWidth`: the size at `width` and the height the user chose, or the content's.
+    fn lay_out_at_width(&mut self, width: f32, range: SizeRange, chosen_height: Option<f32>) -> Size {
         let width = self.set_width(width, range);
-        Size { width, height: self.floating.size.height(self.content.heights(width), None) }
+        Size { width, height: self.floating.size.height(self.content.heights(width), chosen_height) }
     }
 
     /// `_applySize`.
@@ -441,13 +448,16 @@ impl Item<'_> {
 
     /// `_computeDefaultLayout`, no lower than `max_bottom` when given; `None` when the widget can't stay above it
     /// without covering its code.
-    fn default_layout(&mut self, obstacles: Vec<Obstacle>, frame: EditorFrame, max_bottom: Option<f32>) -> Option<Layout> {
+    /// Once the user resized a widget, this one starts out at that size (`chosen`).
+    fn default_layout(&mut self, obstacles: Vec<Obstacle>, frame: EditorFrame, max_bottom: Option<f32>, chosen: ChosenSize) -> Option<Layout> {
         self.floating.size.reset_growth();
         self.floating.size.capture_editor_size(frame.editor_size());
         let widths = self.content.widths;
         let width_range = self.floating.size.width_range(widths);
-        let preferred_width = default_floating_widget_width(frame.viewport.width, frame.right - 2. * EDGE_MARGIN, self.content.is_new);
+        let preferred_width = default_floating_widget_width(frame.viewport.width, frame.right - 2. * EDGE_MARGIN, self.content.is_new, chosen.width);
         let default_width = self.floating.size.default_width(widths, preferred_width, self.content.is_editing);
+        // A width the user chose is kept where the widget is placed, rather than fit to the room or content there.
+        let width_chosen = chosen.width.is_some();
 
         let code = self.geometry.bounding_rect().map(|code| Rect { top: code.top + frame.scroll_top, ..code });
         let area = PlacementRequest { min_left: EDGE_MARGIN, max_right: frame.right, width: 0., height: 0., code, obstacles, scrollable_height: max_bottom.unwrap_or(frame.scrollable_height), beside_code: false, lines_right: None };
@@ -455,16 +465,18 @@ impl Item<'_> {
         // A new comment goes right after its code when it can, close to where it's written.
         let mut placement = match code {
             Some(code) if self.content.is_new => {
-                let size = *default_size.get_or_insert_with(|| self.lay_out_at_width(default_width, width_range));
-                self.place_beside_code(&PlacementRequest { width: size.width, height: size.height, ..area.clone() }, code, width_range)
+                let size = *default_size.get_or_insert_with(|| self.lay_out_at_width(default_width, width_range, chosen.height));
+                let min_width = if width_chosen { default_width } else { width_range.min };
+                self.place_beside_code(&PlacementRequest { width: size.width, height: size.height, ..area.clone() }, code, min_width, width_range, chosen.height)
             }
             _ => None,
         };
         if let (None, Some(code)) = (placement, code) {
-            placement = self.place_beside_lines(&area, code, default_width, &mut default_size, width_range);
+            let natural_width = if width_chosen { default_width } else { widths.natural };
+            placement = self.place_beside_lines(&area, code, default_width, &mut default_size, natural_width, width_range, chosen.height);
         }
         let placement = placement.unwrap_or_else(|| {
-            let size = *default_size.get_or_insert_with(|| self.lay_out_at_width(default_width, width_range));
+            let size = *default_size.get_or_insert_with(|| self.lay_out_at_width(default_width, width_range, chosen.height));
             let placed = floating_widget_placement(&PlacementRequest { width: size.width, height: size.height, ..area.clone() });
             Placed { top: placed.top, left: placed.left, centered: placed.centered, width: size.width, height: size.height }
         });
@@ -474,15 +486,15 @@ impl Item<'_> {
             }
         }
         let offset_top = (!placement.centered).then(|| placement.top - self.code_span().top);
-        Some(Layout { offset_top, left: placement.left, width: placement.width, height: None, is_chosen_by_user: false })
+        Some(Layout { offset_top, left: placement.left, width: placement.width, height: chosen.height, is_chosen_by_user: false })
     }
 
     /// `_placeBesideCode`: a new comment right after its code, level with it, when there is room; `None` too when
     /// other widgets or the end of the area move it off its code's top.
-    fn place_beside_code(&mut self, request: &PlacementRequest, code: Rect, width_range: SizeRange) -> Option<Placed> {
+    fn place_beside_code(&mut self, request: &PlacementRequest, code: Rect, min_width: f32, width_range: SizeRange, chosen_height: Option<f32>) -> Option<Placed> {
         let obstacles: Vec<Rect> = request.obstacles.iter().map(|obstacle| obstacle.rect).collect();
-        let width = width_beside_code(code, request.height, request.width, width_range.min, request.max_right, &obstacles)?;
-        let size = self.lay_out_at_width(width, width_range);
+        let width = width_beside_code(code, request.height, request.width, min_width, request.max_right, &obstacles)?;
+        let size = self.lay_out_at_width(width, width_range, chosen_height);
         let placed = floating_widget_placement(&PlacementRequest { width: size.width, height: size.height, beside_code: true, ..request.clone() });
         (placed.top == code.top).then_some(Placed { top: placed.top, left: placed.left, centered: placed.centered, width: size.width, height: size.height })
     }
@@ -490,9 +502,8 @@ impl Item<'_> {
     /// `_placeBesideLines`: a comment right after the lines next to its code, as wide as its content fills, when there
     /// is room; laid out once unless its height decides its width. Moved by other widgets next to lines that leave it
     /// less room, it's placed right after those instead, once.
-    fn place_beside_lines(&mut self, area: &PlacementRequest, code: Rect, default_width: f32, default_size: &mut Option<Size>, width_range: SizeRange) -> Option<Placed> {
-        let max_height = self.floating.size.max_auto_height();
-        let natural_width = self.content.widths.natural;
+    fn place_beside_lines(&mut self, area: &PlacementRequest, code: Rect, default_width: f32, default_size: &mut Option<Size>, natural_width: f32, width_range: SizeRange, chosen_height: Option<f32>) -> Option<Placed> {
+        let max_height = self.floating.size.max_height(chosen_height);
         let centered = |height: f32| centered_top(code.top, code.top + code.height, height);
         let nearby_lines = self.geometry.estimate_line_rects(centered(max_height), centered(max_height) + max_height);
         let placement = |lines: &[Rect], top: f32, height: f32| placement_beside_lines(lines, top, top + height, code.left + code.width, area.max_right, default_width, natural_width);
@@ -505,11 +516,11 @@ impl Item<'_> {
             tallest.lines_right == shortest.lines_right && tallest.width == shortest.width && floating_widget_placement(&request).centered
         };
         let (beside, size) = match tallest.filter(|&tallest| fits_tallest(tallest)) {
-            Some(tallest) => (Some(tallest), Some(self.lay_out_at_width(tallest.width, width_range))),
+            Some(tallest) => (Some(tallest), Some(self.lay_out_at_width(tallest.width, width_range, chosen_height))),
             None => {
-                let measured = *default_size.get_or_insert_with(|| self.lay_out_at_width(default_width, width_range));
+                let measured = *default_size.get_or_insert_with(|| self.lay_out_at_width(default_width, width_range, chosen_height));
                 let beside = (measured.height <= max_height).then(|| centered_placement(measured.height)).flatten();
-                let size = beside.map(|beside| if beside.width == measured.width { measured } else { self.lay_out_at_width(beside.width, width_range) });
+                let size = beside.map(|beside| if beside.width == measured.width { measured } else { self.lay_out_at_width(beside.width, width_range, chosen_height) });
                 (beside, size)
             }
         };
@@ -543,7 +554,7 @@ impl Item<'_> {
 
 /// `_placeAutomatically` for `items[index]`, around the widgets the user put somewhere or for code not after its own.
 /// False when it can't stay above `max_bottom` without covering its code: it stays where it was.
-fn place_automatically(items: &mut [Item], index: usize, frame: EditorFrame, layouts: &mut Vec<(String, Layout)>, resource: &str, max_bottom: Option<f32>) -> bool {
+fn place_automatically(items: &mut [Item], index: usize, frame: EditorFrame, layouts: &mut Vec<(String, Layout)>, chosen_size: ChosenSize, resource: &str, max_bottom: Option<f32>) -> bool {
     let code_top = items[index].code_span().top;
     let mut obstacles = Vec::new();
     for (other, item) in items.iter().enumerate() {
@@ -555,7 +566,7 @@ fn place_automatically(items: &mut [Item], index: usize, frame: EditorFrame, lay
         }
     }
     let item = &mut items[index];
-    let Some(layout) = item.default_layout(obstacles, frame, max_bottom) else {
+    let Some(layout) = item.default_layout(obstacles, frame, max_bottom, chosen_size) else {
         // Measuring laid it out at other sizes than its layout's.
         item.apply_size(frame);
         return false;
@@ -570,7 +581,7 @@ fn place_automatically(items: &mut [Item], index: usize, frame: EditorFrame, lay
 /// `_placeAmongOtherWidgets`: places the widget, then again the automatically placed widgets it is now in the way of,
 /// in the order of their code, so the widgets stay in that order. Only the widget itself stays above `max_bottom`; one
 /// that can't without covering its code stays where it is, and so do the others.
-fn place_among_other_widgets(items: &mut [Item], index: usize, chosen: Option<Layout>, frame: EditorFrame, layouts: &mut Vec<(String, Layout)>, resource: &str, max_bottom: Option<f32>) {
+fn place_among_other_widgets(items: &mut [Item], index: usize, chosen: Option<Layout>, frame: EditorFrame, layouts: &mut Vec<(String, Layout)>, chosen_size: ChosenSize, resource: &str, max_bottom: Option<f32>) {
     match chosen {
         Some(layout) => {
             items[index].floating.layout = Some(layout);
@@ -578,7 +589,7 @@ fn place_among_other_widgets(items: &mut [Item], index: usize, chosen: Option<La
             items[index].update_position(frame);
         }
         None => {
-            if !place_automatically(items, index, frame, layouts, resource, max_bottom) {
+            if !place_automatically(items, index, frame, layouts, chosen_size, resource, max_bottom) {
                 return;
             }
         }
@@ -597,7 +608,7 @@ fn place_among_other_widgets(items: &mut [Item], index: usize, chosen: Option<La
     let mut moved = vec![placed];
     for (other, rect) in to_move {
         if moved.iter().any(|&moved_rect| is_in_the_way_of(rect, moved_rect)) {
-            place_automatically(items, other, frame, layouts, resource, None);
+            place_automatically(items, other, frame, layouts, chosen_size, resource, None);
             moved.extend(items[other].rect(frame));
         }
     }
@@ -654,6 +665,7 @@ impl Workbench {
         let resizing = self.comments.floating.gesture.as_ref().filter(|gesture| matches!(gesture.kind, GestureKind::Resize(_))).map(|gesture| gesture.key);
         let controllers = &self.comments.controllers;
         let layouts = &mut self.comments.floating.layouts;
+        let chosen_size = self.comments.floating.chosen_size;
         let mut items = Vec::new();
         for (widget, content) in self.comments.widgets.iter_mut().filter(|widget| widget.model_id == model_id).filter_map(|widget| match &mut widget.place {
             Place::Floating(floating) => Some((widget.controller, widget.thread, floating)),
@@ -684,7 +696,7 @@ impl Workbench {
             let chosen = if use_cache { items[index].floating.layout.or(cached).filter(|layout| layout.is_chosen_by_user) } else { None };
             items[index].floating.size.reset_growth();
             items[index].floating.size.capture_editor_size(frame.editor_size());
-            place_among_other_widgets(&mut items, index, chosen, frame, layouts, &resource, None);
+            place_among_other_widgets(&mut items, index, chosen, frame, layouts, chosen_size, &resource, None);
             let Some(place_within_view) = items[index].floating.pending_reveal.take() else { continue };
             // `_revealInEditor`: with its code in view, a widget reaching below the view is placed again within it when
             // asked (a new comment) or in an editor as tall as its content, which doesn't scroll.
@@ -693,7 +705,7 @@ impl Workbench {
             let code_in_view = code.top >= view.top && code.bottom <= view.bottom;
             let reaches_below = |item: &Item| item.floating.top + item.floating.height > view.bottom - EDGE_MARGIN;
             if code_in_view && (place_within_view || host.room.is_some()) && !items[index].is_chosen_by_user() && reaches_below(&items[index]) {
-                place_among_other_widgets(&mut items, index, None, frame, layouts, &resource, Some(view.bottom));
+                place_among_other_widgets(&mut items, index, None, frame, layouts, chosen_size, &resource, Some(view.bottom));
             }
             if code_in_view && host.room.is_some() {
                 continue;
@@ -837,6 +849,10 @@ impl Workbench {
     /// `_onHeaderPointerDown`: dragging the title moves the widget; a double click puts it back (`_onHeaderDoubleClick`).
     fn start_floating_drag(&mut self, key: WidgetKey, event: &MouseDownEvent, cx: &mut Context<Self>) {
         let line_height = self.editors.viewport.line_height;
+        if event.click_count == 2 {
+            // The initial placement and size come back, also for the widgets placed after this one.
+            self.comments.floating.chosen_size = ChosenSize::default();
+        }
         let Some(floating) = self.floating_widget_mut(key) else { return };
         if event.click_count == 2 {
             floating.pending_placement = Some(false);
@@ -860,15 +876,20 @@ impl Workbench {
         let Some(layout) = floating.layout else { return };
         floating.size.grow_editor_size(editor_size);
         let width_range = floating.size.width_range(content.widths);
-        let session = ResizeSession { layout, top: floating.top, left: floating.left, width: floating.width, height: floating.height, width_range, edges };
+        let session = ResizeSession { layout, top: floating.top, left: floating.left, width: floating.width, height: floating.height, width_range, edges, horizontal: false, vertical: false };
         let start = (f32::from(event.position.x), f32::from(event.position.y));
         self.comments.floating.gesture = Some(Gesture { key, start, kind: GestureKind::Resize(session) });
         cx.notify();
     }
 
     fn move_floating_gesture(&mut self, position: gpui::Point<gpui::Pixels>, done: bool, window: &Window, cx: &mut Context<Self>) {
-        let Some(gesture) = self.comments.floating.gesture.take() else { return };
+        let Some(mut gesture) = self.comments.floating.gesture.take() else { return };
         let (dx, dy) = (f32::from(position.x) - gesture.start.0, f32::from(position.y) - gesture.start.1);
+        if let GestureKind::Resize(session) = &mut gesture.kind {
+            let [north, east, south, west] = session.edges;
+            session.horizontal |= (east || west) && dx != 0.;
+            session.vertical |= (north || south) && dy != 0.;
+        }
         let key = gesture.key;
         let Some(host) = self.floating_host(key.2, window) else { return };
         let Some(code) = self.floating_code_span(key, &host) else { return };
@@ -877,6 +898,7 @@ impl Workbench {
         let Some(editor) = self.editors.code_editors().find(|editor| editor.model_id == key.2) else { return };
         let resource = editor.document().uri()["path"].as_str().unwrap_or_default().to_owned();
         let Some(floating) = self.floating_widget_mut(key) else { return };
+        let mut chosen_size = None;
         match &gesture.kind {
             GestureKind::Drag { layout, top, left, head_height } => {
                 // The title stays in the editor, so the widget can always be dragged back.
@@ -885,6 +907,12 @@ impl Workbench {
                 let new_left = clamp(left + dx, 0., (right - floating.width).max(0.));
                 floating.size.clear_upward_shift();
                 floating.layout = Some(Layout { left: new_left, offset_top: Some(new_top - code.top), is_chosen_by_user: true, ..*layout });
+            }
+            GestureKind::Resize(session) if done && !session.horizontal && !session.vertical => {
+                // Clicking an edge without dragging it doesn't resize the widget, so it isn't a size the user chose.
+                floating.layout = Some(session.layout);
+                cx.notify();
+                return;
             }
             GestureKind::Resize(session) => {
                 let Some(content) = content else { return };
@@ -922,9 +950,17 @@ impl Workbench {
                     // The chosen height includes the reply as it is now.
                     floating.size.reset_growth();
                 }
+                if done {
+                    // The widgets placed after this one start out at the size the user chose, in the dimensions changed.
+                    chosen_size = Some((session.horizontal.then_some(width), session.vertical.then_some(floating.height)));
+                }
             }
         }
         let layout = floating.layout;
+        if let Some((width, height)) = chosen_size {
+            let last = &mut self.comments.floating.chosen_size;
+            *last = ChosenSize { width: width.or(last.width), height: height.or(last.height) };
+        }
         if done {
             if let Some(layout) = layout {
                 store_layout(&mut self.comments.floating.layouts, layout_key(&resource, key), layout);
@@ -1103,6 +1139,7 @@ impl Workbench {
         for (index, (edges, [top, left, w, h], cursor)) in sashes.into_iter().enumerate() {
             let sash = div()
                 .id(("comment-thread-floating-sash", index))
+                .debug_selector(move || format!("comment-thread-floating-sash-{index}"))
                 .absolute()
                 .top(px(top))
                 .left(px(left))

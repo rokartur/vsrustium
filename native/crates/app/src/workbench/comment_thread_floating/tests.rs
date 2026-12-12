@@ -101,6 +101,53 @@ fn a_floating_thread_is_placed_by_its_code_and_keeps_where_the_user_moved_it(cx:
     assert_eq!((zones, floating(&workbench, cx).is_none()), (1, true));
 }
 
+/// Once the user resized a widget, the widgets placed after that start out at the width chosen (#350411); clicking an
+/// edge without dragging it chooses nothing.
+#[gpui::test]
+fn a_thread_shown_after_a_resize_starts_out_at_the_size_the_user_chose(cx: &mut TestAppContext) {
+    let text: String = (1..=60).map(|line| format!("line {line}\n")).collect();
+    let (workbench, cx, _, dir) = open(cx, "comment-thread-floating-size", &text);
+    let resource = exthost::scan::file_uri(&dir.join("a.txt"));
+    let request = |method: &str, args: Vec<Value>, cx: &mut VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.handle_comments_request(method, &args, window, cx)));
+    };
+    let width_of = |thread: u64, cx: &mut VisualTestContext| {
+        workbench.read_with(cx, |workbench, _| {
+            workbench.comments.widgets.iter().filter(|widget| widget.thread == thread).find_map(|widget| match &widget.place {
+                Place::Floating(floating) => Some(floating.width),
+                Place::Zone(_) => None,
+            })
+        })
+    };
+    set_style(&workbench, "floating", cx);
+    request("$registerCommentController", vec![json!(1), json!("review"), json!("Review"), json!("test.ext")], cx);
+    for (thread, line, collapse_state) in [(7, 20, 1), (8, 40, 0)] {
+        let range = json!({ "startLineNumber": line, "startColumn": 1, "endLineNumber": line, "endColumn": 8 });
+        request("$createCommentThread", vec![json!(1), json!(thread), json!(format!("t{thread}")), resource.clone(), range, json!([]), json!({ "value": "test.ext" }), json!(false)], cx);
+        // Wider than the widget: a short comment's widget stays as narrow as its content (`getDefaultWidth`).
+        let comment = json!({ "uniqueIdInThread": 1, "body": "Looks good, though this line wants a longer name than it has. ".repeat(4), "userName": "Ann" });
+        request("$updateCommentThread", vec![json!(1), json!(thread), json!(format!("t{thread}")), resource.clone(), json!({ "comments": [comment], "collapseState": collapse_state })], cx);
+    }
+    cx.run_until_parked();
+    let width = width_of(7, cx).expect("thread 7 floats");
+
+    // The west edge: the widget sits at the editor's right, where the east edge has no room to grow.
+    let west = cx.debug_bounds("comment-thread-floating-sash-3").expect("the west sash is drawn").center();
+    cx.simulate_mouse_down(west, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_up(west, MouseButton::Left, Modifiers::default());
+    cx.run_until_parked();
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.comments.floating.chosen_size), ChosenSize::default(), "a click chooses no size");
+
+    cx.simulate_mouse_down(west, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(west - point(px(60.), px(0.)), MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_up(west - point(px(60.), px(0.)), MouseButton::Left, Modifiers::default());
+    cx.run_until_parked();
+    assert_eq!(width_of(7, cx), Some(width + 60.));
+
+    workbench.update(cx, |workbench, cx| workbench.toggle_comment_thread(1, 8, cx));
+    cx.run_until_parked();
+    assert_eq!(width_of(8, cx), Some(width + 60.));
+}
 /// commentsController.ts runs in a diff's original editor too: its floating widget is placed by its code there, as
 /// the original side lays it out, and moved by its title.
 #[gpui::test]

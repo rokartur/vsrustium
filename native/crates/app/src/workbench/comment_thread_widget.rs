@@ -60,6 +60,9 @@ pub(super) struct Reply {
     pub comment: Option<u64>,
     /// Its editor's model, of the `comment` scheme.
     pub path: std::path::PathBuf,
+    /// `_runningEditorActions`: its editor actions still running, which can take the focus from it, such as to show
+    /// a file dialog, without it collapsing (#350755).
+    pub running_actions: usize,
 }
 
 impl Workbench {
@@ -233,7 +236,7 @@ impl Workbench {
         let document = crate::editor::TextDocument::from_text(INPUT_SCHEME, &path, text, "utf8".into(), Some("markdown"), &self.languages, &self.settings.lock().unwrap());
         let index = self.editors.open_model(document);
         self.editors.models[index].move_to_document_edge(true, false);
-        self.comments.forms.push(Reply { controller, thread, comment, path });
+        self.comments.forms.push(Reply { controller, thread, comment, path, running_actions: 0 });
         self.sync_comment_widgets();
         self.editors_changed(cx);
         let model_id = self.editors.models[index].model_id;
@@ -282,6 +285,10 @@ impl Workbench {
         self.comments.forms.iter().find(|form| (form.controller, form.thread, form.comment) == (controller, thread, comment))
     }
 
+    fn comment_form_mut(&mut self, controller: u64, thread: u64, comment: Option<u64>) -> Option<&mut Reply> {
+        self.comments.forms.iter_mut().find(|form| (form.controller, form.thread, form.comment) == (controller, thread, comment))
+    }
+
     pub(super) fn form_editor(&self, form: &Reply) -> Option<&OpenEditor> {
         self.editors.model(INPUT_SCHEME, &form.path)
     }
@@ -310,7 +317,7 @@ impl Workbench {
     fn comment_editor_blurred(&mut self, controller: u64, thread: u64, comment: Option<u64>, window: &Window, cx: &mut Context<Self>) {
         let Some(form) = self.comment_form(controller, thread, comment) else { return };
         let is_reply = self.comment_thread(controller, thread).is_some_and(|thread| !thread.comments.is_empty());
-        if window.is_window_active() && comment.is_none() && self.form_text(form).is_empty() && is_reply {
+        if window.is_window_active() && comment.is_none() && form.running_actions == 0 && self.form_text(form).is_empty() && is_reply {
             self.close_comment_editor(controller, thread, comment);
             self.sync_comment_widgets();
             self.editors_changed(cx);
@@ -795,10 +802,21 @@ impl Workbench {
             Some(comment) => json!({ "thread": marshalled, "commentUniqueId": comment, "text": text, "$mid": 11 }),
             None => json!({ "thread": marshalled, "text": text, "$mid": 9 }),
         };
-        self.run_code_lens_command(id, vec![argument], window, cx);
+        let done = self.run_command_until_done(id, vec![argument], window, cx);
         if let Some(model_id) = model_id {
             self.focus_code_editor(model_id, window, cx);
         }
+        let Some(form) = self.comment_form_mut(controller, thread, comment) else { return };
+        form.running_actions += 1;
+        cx.spawn(async move |workbench, cx| {
+            done.await;
+            let _ = workbench.update(cx, |workbench, _| {
+                if let Some(form) = workbench.comment_form_mut(controller, thread, comment) {
+                    form.running_actions -= 1;
+                }
+            });
+        })
+        .detach();
     }
 
     /// review.css `.comment-form .monaco-editor`: the reply or edit editor, 90px in 6px and 12px padding on
