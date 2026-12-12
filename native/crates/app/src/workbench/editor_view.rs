@@ -3021,8 +3021,8 @@ impl Workbench {
     }
 
     fn overview_ruler(&self, editor: &OpenEditor) -> gpui::Canvas<()> {
-        let line_count = editor.document().lines.len();
-        let [(highlight_lines, highlight), (read_lines, read_color), (write_lines, write_color)] = self.word_highlight_ruler_lines(editor);
+        let line_count = editor.view_line_count();
+        let [(mut highlight_lines, highlight), (mut read_lines, read_color), (mut write_lines, write_color)] = self.word_highlight_ruler_lines(editor);
         let mut bracket_lines = Vec::new();
         for ([open, close], in_ruler) in self.bracket_matches(editor) {
             if in_ruler {
@@ -3039,23 +3039,34 @@ impl Workbench {
                 (_, 0) => "editorMultiCursor.primary.foreground",
                 _ => "editorMultiCursor.secondary.foreground",
             };
-            cursors.push((selection.head.line, ruler_color(key)));
+            cursors.push((editor.position_view_line(selection.head, false), ruler_color(key)));
         }
         cursors.sort_by_key(|(line, _)| *line);
         bracket_lines.sort();
         let find_color = self.color("editorOverviewRuler.findMatchForeground");
-        let range_lines: Vec<(usize, usize)> = self.quick_access.goto_line.iter().filter_map(|state| state.highlight(editor.model_id)).collect();
+        let mut range_lines: Vec<(usize, usize)> = self.quick_access.goto_line.iter().filter_map(|state| state.highlight(editor.model_id)).collect();
         let range_color = self.color("editorOverviewRuler.rangeHighlightForeground");
         let (mut find_lines, mut current_find_lines) = (Vec::new(), Vec::new());
         for mark in self.find_marks(editor, self.editors.viewport.height) {
             let lines = if mark.current { &mut current_find_lines } else { &mut find_lines };
             lines.push((mark.range.start.line, mark.range.end.line));
         }
-        let [(info_lines, info_color), (error_lines, error_color)] = self.keybinding_ruler_marks(editor);
-        let [(marker_info_lines, marker_info), (marker_warning_lines, marker_warning), (marker_error_lines, marker_error)] = self.marker_ruler_lines(editor);
-        let quick_diff = self.quick_diff_ruler_lines(editor);
-        let [(resolved_lines, resolved), (unresolved_lines, unresolved), (draft_lines, draft)] = self.comment_ruler_lines(editor);
-        let decoration_marks = self.text_decoration_ruler_marks(editor);
+        let [(mut info_lines, info_color), (mut error_lines, error_color)] = self.keybinding_ruler_marks(editor);
+        let [(mut marker_info_lines, marker_info), (mut marker_warning_lines, marker_warning), (mut marker_error_lines, marker_error)] = self.marker_ruler_lines(editor);
+        let mut quick_diff = self.quick_diff_ruler_lines(editor);
+        let [(mut resolved_lines, resolved), (mut unresolved_lines, unresolved), (mut draft_lines, draft)] = self.comment_ruler_lines(editor);
+        let mut decoration_marks = self.text_decoration_ruler_marks(editor);
+        for lines in [&mut highlight_lines, &mut read_lines, &mut write_lines, &mut bracket_lines, &mut range_lines, &mut find_lines, &mut current_find_lines, &mut info_lines, &mut error_lines, &mut marker_info_lines, &mut marker_warning_lines, &mut marker_error_lines, &mut resolved_lines, &mut unresolved_lines, &mut draft_lines] {
+            for (start, end) in lines.iter_mut() {
+                (*start, *end) = editor.view_lines_of(*start, *end);
+            }
+        }
+        for (start, end, ..) in quick_diff.iter_mut() {
+            (*start, *end) = editor.view_lines_of(*start, *end);
+        }
+        for (start, end, ..) in decoration_marks.iter_mut() {
+            (*start, *end) = editor.view_lines_of(*start, *end);
+        }
         // diffEditorItemTemplate.ts: a multi diff file's editor has `overviewRulerBorder: false` and `scrollBeyondLastLine: false`.
         let in_multi_diff = self.editors.multi_diff_side(editor.model_id).is_some();
         // simpleCommentEditor.ts, referencesWidget.ts and testResultsOutput.ts also set `scrollBeyondLastLine: false`.
@@ -3064,7 +3075,7 @@ impl Workbench {
         let background = self.overview_ruler_background(editor);
         // editorOptions.ts `computeLayout`: the overview ruler is as wide as the vertical scrollbar.
         let Viewport { top_whitespace, line_height, vertical_scrollbar_width: ruler_width, .. } = self.editors.viewport;
-        let zones: Vec<(usize, f32)> = editor.view_zones.iter().map(|zone| (zone.anchor.map_or(0, |anchor| anchor.line + usize::from(!zone.before)), zone.height)).collect();
+        let zones = editor.shown_zones();
         let line_top = move |line: usize| top_whitespace + line as f32 * line_height + zones.iter().filter(|zone| zone.0 <= line).map(|zone| zone.1).sum::<f32>();
         canvas(
             |_, _, _| {},

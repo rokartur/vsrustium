@@ -138,6 +138,12 @@ impl OpenEditor {
         self.folding.view_line_count(self.document().lines.len())
     }
 
+    /// decorationsOverviewRuler.ts places a decoration of model lines `start..=end` by its view range: a hidden line on
+    /// the line it is folded into, a wrapped one over its rows.
+    pub fn view_lines_of(&self, start: usize, end: usize) -> (usize, usize) {
+        (self.view_line(start), self.last_view_line(end))
+    }
+
     /// The view line a model line shows on; a hidden line shows on the line it is folded into.
     pub fn view_line(&self, line: usize) -> usize {
         if self.wraps() {
@@ -367,6 +373,16 @@ mod tests {
 
     fn editor_with(text: &str) -> OpenEditor {
         editor(text, "\n")
+    }
+
+    /// A multi diff side hides its unchanged lines: a ruler mark on line 6 sits on the view line it shows on, not at
+    /// the height of line 6 of the whole document.
+    #[test]
+    fn a_decoration_takes_the_view_lines_it_shows_on() {
+        let mut editor = editor_with("1\n2\n3\n4\n5\n6\n7");
+        editor.folding.set_hidden_areas(vec![1..3]);
+        assert_eq!(editor.view_lines_of(5, 6), (3, 4));
+        assert_eq!(editor.view_lines_of(1, 2), (0, 0), "hidden lines sit on the line before them");
     }
 
     const VIEWPORT: Viewport = Viewport { width: 400., height: 360., char_width: 7.2, line_height: LINE_HEIGHT, sticky_scroll_lines: 5, top_whitespace: 0., stop_rendering_line_after: None, vertical_scrollbar_width: 14., horizontal_scrollbar_height: 12. };

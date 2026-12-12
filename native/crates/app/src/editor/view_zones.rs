@@ -60,7 +60,7 @@ impl OpenEditor {
     }
 
     /// The shown zones as (view lines above, height), in the order linesLayout.ts sorts them.
-    fn shown_zones(&self) -> Vec<(usize, f32)> {
+    pub fn shown_zones(&self) -> Vec<(usize, f32)> {
         let mut zones: Vec<(usize, f32)> = self.view_zones.iter().filter_map(|zone| Some((self.zone_view_position(zone)?, zone.height))).collect();
         zones.sort_by_key(|zone| zone.0);
         zones
