@@ -24,6 +24,8 @@
 
 VS Code 1.150.0 rebuilt as a native app in Rust on [GPUI](https://www.gpui.rs). The workbench, editor and services are Rust; extensions run unchanged in VS Code's own extension host, on Bun. Same look, keyboard, mouse, settings and extension API, checked part by part against the upstream source. Not a fork: this repository holds the port only, and VS Code is a plain checkout of its release tag that the build reads and never edits.
 
+Extensions come from Open VSX, and more VS Code galleries can be added as stores.
+
 Builds for macOS and Linux; Windows is in progress.
 
 ## Benchmark
@@ -46,14 +48,14 @@ Release builds of all three with default settings, the same built-in extensions 
 ## Coverage
 
 <!-- coverage:start -->
-**555 of 626 items done (88%).** 439 of the 441 parts of VS Code 1.150.0 the port covers match upstream 1:1. The other 2 work, with open gaps listed below. 69 work items are still open: 57 for the VS Code 1.150.0 uplift, 12 for Windows. 157 more parts are left out on purpose. A part is one upstream folder: a feature, a service or a built-in extension; a work item is one row of a milestone's work (Linux, Windows, the uplift). Both are counted from the port's ledger, [port/ledger.md](port/ledger.md) and [port/ledger/](port/ledger).
+**567 of 626 items done (90%).** 439 of the 441 parts of VS Code 1.150.0 the port covers match upstream 1:1. The other 2 work, with open gaps listed below. 57 work items are still open: 57 for the VS Code 1.150.0 uplift. 157 more parts are left out on purpose. A part is one upstream folder: a feature, a service or a built-in extension; a work item is one row of a milestone's work (Linux, Windows, the uplift). Both are counted from the port's ledger, [port/ledger.md](port/ledger.md) and [port/ledger/](port/ledger).
 
 ```mermaid
 %%{init: {"theme": "base", "themeVariables": {"pie1": "#2da44e", "pie2": "#d4a72c", "pie3": "#cf222e", "pie4": "#8c959f", "pieStrokeColor": "#ffffff", "pieOuterStrokeColor": "#ffffff", "pieSectionTextColor": "#ffffff", "pieLegendTextColor": "#8c959f", "pieTitleTextColor": "#8c959f"}}}%%
 pie showData
     "Matches VS Code 1:1" : 439
     "Works, with open gaps" : 2
-    "Work items still open" : 69
+    "Work items still open" : 57
     "Left out on purpose" : 157
 ```
 
@@ -82,8 +84,8 @@ pie showData
 | Milestone work | Done | Open | Progress |
 |---|---:|---:|---|
 | M29 uplift | 9 | 57 | `██░░░░░░░░░░░░░░░░░░` 13% |
-| M24 Windows | 24 | 12 | `█████████████░░░░░░░` 66% |
 | M23 Linux | 29 | 0 | `████████████████████` 100% |
+| M24 Windows | 36 | 0 | `████████████████████` 100% |
 | M21 uplift | 54 | 0 | `████████████████████` 100% |
 
 </details>
