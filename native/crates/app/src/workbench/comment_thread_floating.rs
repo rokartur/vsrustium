@@ -48,6 +48,12 @@ const HEAD_CHROME: f32 = 12. + 12.;
 const HEAD_ACTION: f32 = 22. + 4.;
 /// `.review-comment`: 12px padding each side.
 const COMMENT_CHROME_WIDTH: f32 = 12. + 12.;
+/// commentNode.ts `MAX_COMMENT_BODY_HEIGHT_EM`: 20em of the 13px body.
+const MAX_COMMENT_BODY_HEIGHT: f32 = 20. * 13.;
+/// review.css `.comment-body.collapsed`: `max-height: 4lh`.
+pub(super) const COLLAPSED_BODY_LINES: f32 = 4.;
+/// review.css `.comment-body-toggle`: 4px above a line of the body's text.
+const BODY_TOGGLE: f32 = 4. + BODY_LINE;
 
 /// One floating widget: the `ReviewFloatingWidget` state that lives while its thread is expanded.
 pub(super) struct Floating {
@@ -71,6 +77,8 @@ pub(super) struct Floating {
     dock_zone: Option<u32>,
     /// `_initialDockedHeight`: the docked height the user last chose for any widget, when this one docked.
     initial_docked_height: Option<f32>,
+    /// Which comments are long at the widget's width, and get the toggle that collapses them.
+    pub(super) long_bodies: Vec<bool>,
 }
 
 impl Floating {
@@ -89,6 +97,7 @@ impl Floating {
             docked: false,
             dock_zone: None,
             initial_docked_height: None,
+            long_bodies: Vec::new(),
         }
     }
 
@@ -121,6 +130,8 @@ pub(super) struct FloatingWidgets {
     gesture: Option<Gesture>,
     /// A dock zone changed after the hosts' line tops were measured: the frame is drawn again.
     pub(super) dock_zones_changed: bool,
+    /// The long comments the user collapsed (`_isBodyCollapsed`), by controller, thread and `uniqueIdInThread`.
+    pub(super) collapsed_bodies: std::collections::HashSet<(u64, u64, u64)>,
 }
 
 type WidgetKey = (u64, u64, u32);
@@ -156,22 +167,54 @@ struct ResizeSession {
 struct Content {
     widths: ContentWidths,
     fixed: f32,
-    /// Each comment's height without its body, and the widths of its body's lines.
-    comments: Vec<(f32, Vec<f32>)>,
+    comments: Vec<CommentSize>,
     is_editing: bool,
     is_new: bool,
 }
 
+/// A comment's `uniqueIdInThread`, its height without its body, the widths of its body's lines, and whether the user
+/// collapsed it.
+struct CommentSize {
+    id: u64,
+    chrome: f32,
+    lines: Vec<f32>,
+    collapsed: bool,
+}
+
+impl CommentSize {
+    /// The body in full at a text width, and whether it's long: taller than a body that scrolls within its own
+    /// height (commentNode.ts `MAX_COMMENT_BODY_HEIGHT_EM`), so it gets the toggle that collapses it.
+    fn body(&self, text_width: f32) -> (f32, bool) {
+        let rows: f32 = self.lines.iter().map(|line| (line / text_width).ceil().max(1.)).sum();
+        let height = rows * BODY_LINE;
+        (height, height > MAX_COMMENT_BODY_HEIGHT)
+    }
+}
+
 impl Content {
-    /// `measureHeights` at a widget width: body lines wrap at the comment's text width.
+    /// `measureHeights` at a widget width: body lines wrap at the comment's text width; a long body has its toggle
+    /// below it, and shows its first lines while collapsed.
     fn heights(&self, width: f32) -> ContentHeights {
-        let text_width = (width - 2. * STROKE - COMMENT_CHROME_WIDTH).max(1.);
+        let text_width = Self::text_width(width);
         let mut comments = 0.;
-        for (chrome, lines) in &self.comments {
-            let rows: f32 = lines.iter().map(|line| (line / text_width).ceil().max(1.)).sum();
-            comments += chrome + rows * BODY_LINE;
+        for comment in &self.comments {
+            let (body, long) = comment.body(text_width);
+            comments += comment.chrome + match (long, comment.collapsed) {
+                (false, _) => body,
+                (true, false) => body + BODY_TOGGLE,
+                (true, true) => COLLAPSED_BODY_LINES * BODY_LINE + BODY_TOGGLE,
+            };
         }
         ContentHeights { fixed: self.fixed, comments }
+    }
+
+    /// Which comments are long at a widget width.
+    fn long_bodies(&self, width: f32) -> Vec<bool> {
+        self.comments.iter().map(|comment| comment.body(Self::text_width(width)).1).collect()
+    }
+
+    fn text_width(width: f32) -> f32 {
+        (width - 2. * STROKE - COMMENT_CHROME_WIDTH).max(1.)
     }
 }
 
@@ -847,7 +890,20 @@ impl Workbench {
         // A docked widget is in the space below its code instead of the room.
         let bottom = items.iter().filter(|item| item.floating.layout.is_some() && !item.floating.docked).map(|item| item.floating.top + item.floating.height + EDGE_MARGIN).fold(0., f32::max);
         let zones: Vec<(WidgetKey, Option<(Option<Position>, f32)>)> = items.iter().map(|item| (item.key, item.wanted_dock_zone())).collect();
+        // `updateBodyToggle`: a collapsed comment that is short now is expanded.
+        let mut short = Vec::new();
+        for item in &mut items {
+            item.floating.long_bodies = item.content.long_bodies(item.floating.width);
+            for (comment, long) in item.content.comments.iter().zip(&item.floating.long_bodies) {
+                if !long && comment.collapsed {
+                    short.push((item.key.0, item.key.1, comment.id));
+                }
+            }
+        }
         drop(items);
+        for key in short {
+            self.comments.floating.collapsed_bodies.remove(&key);
+        }
         // `FloatingWidgetDockZone.show` and `hide`; a resize changes the space a whole line at a time.
         for (key, wanted) in zones {
             let line_height = viewport.line_height;
@@ -935,9 +991,13 @@ impl Workbench {
             // A picker without reactions sits among the comment's actions (`.picker-only`).
             let reactions = comment["commentReactions"].as_array().into_iter().flatten().any(|reaction| reaction["count"].as_u64().unwrap_or_default() > 0);
             let chrome = COMMENT_CHROME + if reactions { REACTIONS_ROW } else { 0. };
+            let id = comment["uniqueIdInThread"].as_u64().unwrap_or_default();
             match edit {
-                Some(form) => comments.push((chrome + EDIT_FORM + self.comment_editor_height(form), Vec::new())),
-                None => comments.push((chrome, lines)),
+                Some(form) => comments.push(CommentSize { id, chrome: chrome + EDIT_FORM + self.comment_editor_height(form), lines: Vec::new(), collapsed: false }),
+                None => {
+                    let collapsed = self.comments.floating.collapsed_bodies.contains(&(controller, thread_handle, id));
+                    comments.push(CommentSize { id, chrome, lines, collapsed });
+                }
             }
         }
         let frame = 2. * STROKE;

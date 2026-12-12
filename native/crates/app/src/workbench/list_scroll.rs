@@ -468,6 +468,8 @@ impl Workbench {
         let vertical_bar = (vertical_size > 0.).then(|| Scrollbar::new(horizontal_size, height, height + max.y, position.y));
         let horizontal_bar = horizontal.then(|| Scrollbar::new(vertical_size, width, width + max.x, position.x));
         let tabs = matches!(list, ListId::EditorTabs { .. });
+        // review.css (#350780): a floating comment thread's scrollbar keeps 4px clear of the window's border.
+        let bar_inset = if matches!(list, ListId::CommentThread { .. }) { 4. } else { 0. };
         let scroll_by_page = !tabs && self.setting("workbench.list.scrollByPage") == json!(true);
         // gotoErrorWidget.ts and compressedVirtualizedScrollView.ts create theirs with `useShadows: false`.
         let shadow = (position.y > 0. && !matches!(list, ListId::MarkerMessage | ListId::MultiDiff(_))).then(|| self.scroll_shadow());
@@ -496,7 +498,7 @@ impl Workbench {
                 for (axis, bar) in bars {
                     let Some(bar) = bar else { continue };
                     let track = match axis {
-                        Axis::Vertical => Bounds::new(point(bounds.right() - px(vertical_size), bounds.top()), size(px(vertical_size), px(bar.track))),
+                        Axis::Vertical => Bounds::new(point(bounds.right() - px(vertical_size + bar_inset), bounds.top()), size(px(vertical_size), px(bar.track))),
                         // tabs.css: the Modern UI tabs' scrollbar sits on the strip's top edge.
                         Axis::Horizontal if tabs => Bounds::new(bounds.origin, size(px(bar.track), px(horizontal_size))),
                         Axis::Horizontal => Bounds::new(point(bounds.left(), bounds.bottom() - px(horizontal_size)), size(px(bar.track), px(horizontal_size))),

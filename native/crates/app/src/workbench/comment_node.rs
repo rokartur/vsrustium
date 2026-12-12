@@ -4,10 +4,11 @@
 //! reactions with a count follow the body and toggle through the controller's reaction handler, whose picker lists
 //! the comment's reactions as `reaction.command.<label>` commands.
 
-use gpui::{AnyElement, Context, MouseButton, Window, div, img, prelude::*, px};
+use gpui::{AnyElement, Context, MouseButton, Window, div, img, linear_color_stop, linear_gradient, prelude::*, px};
 use serde_json::{Value, json};
 
 use super::Workbench;
+use super::comment_thread_floating::COLLAPSED_BODY_LINES;
 use super::comment_thread_widget::{BODY_LINE, Place, ThreadWidget};
 use super::comments::Thread;
 use super::hover::{HoverContent, HoverOptions};
@@ -140,6 +141,11 @@ impl Workbench {
             true => body,
             false => div().relative().child(body).child(self.comment_body_measure(widget, comment, cx)).into_any_element(),
         };
+        // review.css `.comment-body`: overflow is clipped, so a body never scrolls within itself.
+        let body = match self.long_comment_body(widget, comment, index) {
+            Some(collapsed) if !editing => self.collapsible_comment_body(widget, comment, index, collapsed, body, cx),
+            _ => body,
+        };
         // The edit container replaces the body and its 4px padding.
         let body = div().when(!editing, |body| body.pt(px(4.))).line_height(px(BODY_LINE)).child(body);
         let details = div().when(!floating, |details| details.pl(px(20.))).flex_1().min_w_0().overflow_hidden().child(header).child(body);
@@ -166,6 +172,57 @@ impl Workbench {
             .child(details.children(reactions))
             .when(focused, |node| node.child(self.focus_outline()))
             .into_any_element()
+    }
+
+    /// commentNode.ts `updateBodyToggle`: Some(collapsed) for a long comment of a floating widget, which scrolls its
+    /// comments, so the comment shows its body in full with a toggle that collapses it (#350780).
+    fn long_comment_body(&self, widget: &ThreadWidget, comment: &Value, index: usize) -> Option<bool> {
+        let Place::Floating(floating) = &widget.place else { return None };
+        if !floating.long_bodies.get(index).copied().unwrap_or_default() {
+            return None;
+        }
+        let id = comment["uniqueIdInThread"].as_u64().unwrap_or_default();
+        Some(self.comments.floating.collapsed_bodies.contains(&(widget.controller, widget.thread, id)))
+    }
+
+    /// `createBodyToggle`: a long body, cut to its first lines fading out toward the toggle while collapsed, and the
+    /// toggle below it. Collapsing a comment whose start is above the comments scrolls to its start
+    /// (commentThreadBody.ts `_revealCollapsedComment`), so it doesn't shrink out of view.
+    fn collapsible_comment_body(&self, widget: &ThreadWidget, comment: &Value, index: usize, collapsed: bool, body: AnyElement, cx: &mut Context<Self>) -> AnyElement {
+        let key = (widget.controller, widget.thread, comment["uniqueIdInThread"].as_u64().unwrap_or_default());
+        let scroll = self.floating_comments_scroll(widget.controller, widget.thread);
+        // review.css `mask-image`: the last line fades into the widget's background.
+        let background = self.color("peekViewResult.background");
+        let fade = linear_gradient(180., linear_color_stop(gpui::Rgba { a: 0., ..background }, 0.), linear_color_stop(background, 1.));
+        let body = div()
+            .relative()
+            .when(collapsed, |body| body.max_h(px(COLLAPSED_BODY_LINES * BODY_LINE)).overflow_hidden())
+            .child(body)
+            .when(collapsed, |body| body.child(div().absolute().left_0().right_0().bottom_0().h(px(BODY_LINE)).bg(fade)));
+        let hover = self.color("textLink.activeForeground");
+        let toggle = div()
+            .id(gpui::SharedString::from(format!("comment-body-toggle-{}-{}-{}", key.0, key.1, key.2)))
+            .debug_selector(move || format!("comment-body-toggle-{index}"))
+            .mt(px(4.))
+            .text_color(self.color("textLink.foreground"))
+            .cursor_pointer()
+            .hover(move |toggle| toggle.text_color(hover).underline())
+            .on_click(cx.listener(move |workbench, _, _, cx| {
+                // Focus stays where it is, rather than moving to the comment as clicking the comment does.
+                cx.stop_propagation();
+                let collapsed_bodies = &mut workbench.comments.floating.collapsed_bodies;
+                if collapsed_bodies.remove(&key) {
+                    cx.notify();
+                    return;
+                }
+                collapsed_bodies.insert(key);
+                if scroll.bounds_for_item(index).is_some_and(|item| item.top() < scroll.bounds().top()) {
+                    scroll.scroll_to_top_of_item(index);
+                }
+                cx.notify();
+            }))
+            .child(if collapsed { "Show More" } else { "Show Less" });
+        div().child(body).child(div().flex().child(toggle)).into_any_element()
     }
 
     /// commentThreadZoneWidget.ts `_refresh` on the body's mutations: a drawn height that differs from the recorded

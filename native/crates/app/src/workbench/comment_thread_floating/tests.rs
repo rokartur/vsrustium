@@ -239,8 +239,8 @@ fn a_multi_diff_file_makes_room_for_its_floating_thread(cx: &mut TestAppContext)
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-/// The widget of a thread on line 20, expanded with one comment.
-fn show_thread_on_line_20(workbench: &gpui::Entity<Workbench>, resource: &Value, cx: &mut VisualTestContext) {
+/// The widget of a thread on line 20, expanded with one comment of `body`.
+fn show_thread_on_line_20(workbench: &gpui::Entity<Workbench>, resource: &Value, body: &str, cx: &mut VisualTestContext) {
     let request = |method: &str, args: Vec<Value>, cx: &mut VisualTestContext| {
         workbench.update_in(cx, |workbench, window, cx| drop(workbench.handle_comments_request(method, &args, window, cx)));
     };
@@ -248,7 +248,7 @@ fn show_thread_on_line_20(workbench: &gpui::Entity<Workbench>, resource: &Value,
     request("$registerCommentController", vec![json!(1), json!("review"), json!("Review"), json!("test.ext")], cx);
     let range = json!({ "startLineNumber": 20, "startColumn": 1, "endLineNumber": 20, "endColumn": 8 });
     request("$createCommentThread", vec![json!(1), json!(7), json!("t"), resource.clone(), range, json!([]), json!({ "value": "test.ext" }), json!(false)], cx);
-    let comment = json!({ "uniqueIdInThread": 1, "body": "Looks good", "userName": "Ann" });
+    let comment = json!({ "uniqueIdInThread": 1, "body": body, "userName": "Ann" });
     request("$updateCommentThread", vec![json!(1), json!(7), json!("t"), resource.clone(), json!({ "comments": [comment], "collapseState": 1 })], cx);
     cx.run_until_parked();
 }
@@ -270,7 +270,7 @@ fn a_floating_thread_docks_below_its_code_in_a_narrow_editor(cx: &mut TestAppCon
     let text: String = (1..=60).map(|line| format!("line {line}\n")).collect();
     let (workbench, cx, _, dir) = open(cx, "comment-thread-floating-docked", &text);
     cx.simulate_resize(gpui::size(px(800.), px(800.)));
-    show_thread_on_line_20(&workbench, &exthost::scan::file_uri(&dir.join("a.txt")), cx);
+    show_thread_on_line_20(&workbench, &exthost::scan::file_uri(&dir.join("a.txt")), "Looks good", cx);
 
     let (is_docked, zone) = docked(&workbench, cx);
     let (layout, top, width, height) = floating(&workbench, cx).unwrap();
@@ -348,5 +348,49 @@ fn a_dock_zone_goes_below_the_code_before_the_other_zones_there(cx: &mut TestApp
         assert_eq!(changes, [true, false, true, true]);
         assert_eq!(editor.view_zone(zone.unwrap()).unwrap().height, 2.75 * l);
     });
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// commentNode.test.ts (#350780): a floating thread scrolls its comments, so a comment shows its body in full; one
+/// taller than 20em gets a toggle that collapses it to its first 4 lines and expands it again, and a collapsed comment
+/// that becomes short is expanded. A short comment has no toggle.
+#[gpui::test]
+fn a_long_floating_comment_shows_in_full_with_a_toggle_that_collapses_it(cx: &mut TestAppContext) {
+    let text: String = (1..=60).map(|line| format!("line {line}\n")).collect();
+    let (workbench, cx, _, dir) = open(cx, "comment-thread-floating-long", &text);
+    let resource = exthost::scan::file_uri(&dir.join("a.txt"));
+    cx.simulate_resize(gpui::size(px(1400.), px(1400.)));
+    show_thread_on_line_20(&workbench, &resource, &"A line of a long comment\n".repeat(30), cx);
+    let comments_height = |cx: &mut VisualTestContext| {
+        workbench.read_with(cx, |workbench, _| {
+            workbench.comments.widgets.iter().find_map(|widget| match &widget.place {
+                Place::Floating(floating) => Some((floating.comments_height, floating.long_bodies.clone())),
+                Place::Zone(_) => None,
+            })
+        }).expect("a floating widget")
+    };
+    let collapsed = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.comments.floating.collapsed_bodies.contains(&(1, 7, 1)));
+
+    let (full, long) = comments_height(cx);
+    assert_eq!(long, vec![true]);
+    // The comments list scrolls past the widget's height: the toggle's top edge is in view.
+    let toggle = cx.debug_bounds("comment-body-toggle-0").expect("a long comment has its toggle").origin + point(px(4.), px(2.));
+    cx.simulate_click(toggle, Modifiers::none());
+    cx.run_until_parked();
+    let (shortened, _) = comments_height(cx);
+    assert!(collapsed(cx));
+    assert!(shortened < full, "{shortened} {full}");
+    let toggle = cx.debug_bounds("comment-body-toggle-0").expect("the toggle stays").center();
+    cx.simulate_click(toggle, Modifiers::none());
+    cx.run_until_parked();
+    assert!(!collapsed(cx));
+
+    workbench.update(cx, |workbench, _| drop(workbench.comments.floating.collapsed_bodies.insert((1, 7, 1))));
+    let comment = json!({ "uniqueIdInThread": 1, "body": "Now a short comment", "userName": "Ann" });
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.handle_comments_request("$updateCommentThread", &[json!(1), json!(7), json!("t"), resource.clone(), json!({ "comments": [comment] })], window, cx)));
+    cx.run_until_parked();
+    assert_eq!(comments_height(cx).1, vec![false]);
+    assert!(!collapsed(cx), "a short comment is expanded");
+    assert!(cx.debug_bounds("comment-body-toggle-0").is_none(), "a short comment has no toggle");
     std::fs::remove_dir_all(dir).unwrap();
 }
