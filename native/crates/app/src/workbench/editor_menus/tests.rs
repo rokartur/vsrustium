@@ -661,6 +661,72 @@ fn the_window_edge_beside_the_editor_reveals_and_presses_its_vertical_scrollbar(
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A buffer of 300 lines in `a.txt`, drawn.
+fn long_text(workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext) {
+    workbench.update(cx, |workbench, _| {
+        let text: String = (1..=300).map(|line| format!("line {line}\n")).collect();
+        let edit = (Position::new(0, 0), Position::new(1, 11), text, false);
+        workbench.editors.active_mut().unwrap().execute_edits(vec![edit], None, crate::editor::EditReason::Unknown("test"));
+    });
+    cx.run_until_parked();
+    workbench.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+}
+
+/// edgeScrollbar.ts (1.150.0, #351424) queries every `.floating-editor-outer-right` card: the edge beside the right
+/// group's editor acts on its track while the left group has the focus, and the press activates that group.
+#[gpui::test]
+fn the_window_edge_presses_the_scrollbar_of_the_group_that_is_not_active(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_with("edge-scrollbar-group", &["a.txt"], cx);
+    long_text(&workbench, cx);
+    let run = |command: &str, cx: &mut VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command(command, Vec::new(), window, cx)));
+        cx.run_until_parked();
+    };
+    run("workbench.action.splitEditorRight", cx);
+    let right = workbench.read_with(cx, |workbench, _| workbench.editors.id);
+    run("workbench.action.focusFirstEditorGroup", cx);
+    workbench.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    assert_ne!(workbench.read_with(cx, |workbench, _| workbench.editors.id), right);
+    let gutter = cx.debug_bounds("edge-scrollbar-gutter").expect("the right group's card meets the window's right edge");
+    let edge = point(gutter.right() - px(1.), gutter.bottom() - px(40.));
+    cx.simulate_mouse_move(edge, None, gpui::Modifiers::none());
+    cx.simulate_mouse_down(edge, MouseButton::Left, gpui::Modifiers::none());
+    cx.run_until_parked();
+    let (group, top) = workbench.read_with(cx, |workbench, _| (workbench.editors.id, workbench.editors.active().unwrap().scroll.top));
+    assert_eq!(group, right, "the press activates the group beside the edge");
+    assert!(top > 0., "and scrolls its editor toward the press");
+    cx.simulate_mouse_up(edge, MouseButton::Left, gpui::Modifiers::none());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// edgeScrollbar.test.ts `drags the modified scrollbar through the diff overview at the edge`: a diff editor's
+/// overview ruler meets the window's edge and hands the press to the modified editor's vertical scrollbar.
+#[gpui::test]
+fn the_window_edge_presses_the_modified_scrollbar_through_the_diff_overview(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_with("edge-scrollbar-diff", &["a.txt"], cx);
+    let text: String = (1..=300).map(|line| format!("line {line}\n")).collect();
+    std::fs::write(dir.join("original.txt"), &text).unwrap();
+    std::fs::write(dir.join("modified.txt"), text.replace("line 150\n", "line 150 changed\n")).unwrap();
+    let uri = |name: &str| exthost::scan::file_uri(&dir.join(name));
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("_workbench.diff", vec![uri("original.txt"), uri("modified.txt")], window, cx)));
+    cx.run_until_parked();
+    workbench.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    let gutter = cx.debug_bounds("edge-scrollbar-gutter").expect("the editor card meets the window's right edge");
+    let overview = cx.debug_bounds("diff-overview").expect("the diff draws its overview ruler");
+    assert!(gutter.left() - overview.right() <= px(1.5), "the ruler ends at the card's content edge: {overview:?} {gutter:?}");
+    let edge = point(gutter.right() - px(1.), overview.bottom() - px(40.));
+    cx.simulate_mouse_move(edge, None, gpui::Modifiers::none());
+    assert!(workbench.read_with(cx, |workbench, _| workbench.scrollbars.shown), "the edge reveals the modified editor's scrollbar");
+    cx.simulate_mouse_down(edge, MouseButton::Left, gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert!(workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().scroll.top) > 0., "the press scrolls the modified editor");
+    cx.simulate_mouse_up(edge, MouseButton::Left, gpui::Modifiers::none());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// editorOptions.ts `EditorLayoutInfoComputer`: `editor.scrollbar.verticalScrollbarSize` and `horizontalScrollbarSize`
 /// are the code editor's `verticalScrollbarWidth` and `horizontalScrollbarHeight`; the overview ruler is as wide.
 #[gpui::test]

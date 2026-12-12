@@ -130,6 +130,7 @@ mod text_selection;
 mod empty_view;
 mod layout;
 mod list_scroll;
+mod edge_scrollbar;
 mod search_list;
 mod tree_guides;
 mod local_history_actions;
@@ -423,6 +424,7 @@ pub struct Workbench {
     /// The status bar message and the task that hides it.
     status_message: Option<(String, Task<()>)>,
     scrollbars: editor_view::Scrollbars,
+    edge_scrollbars: edge_scrollbar::EdgeScrollbars,
     fold_controls: editor_view::FoldControls,
     sticky_scroll: editor_view::sticky_scroll_view::StickyScroll,
     empty_editor_hint: empty_editor_hint::EmptyEditorHint,
@@ -859,6 +861,7 @@ impl Workbench {
             tasks: Default::default(),
             status_message: None,
             scrollbars: Default::default(),
+            edge_scrollbars: Default::default(),
             fold_controls: Default::default(),
             sticky_scroll: editor_view::sticky_scroll_view::StickyScroll::new(cx),
             empty_editor_hint: empty_editor_hint::EmptyEditorHint::default(),

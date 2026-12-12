@@ -559,9 +559,11 @@ impl Workbench {
             let [x, y, w, h] = rect;
             section = section.child(div().absolute().left(px(x)).top(px(y)).w(px(w)).h(px(h)).flex().pl(px(left)).pt(px(top)).pr(px(right)).pb(px(bottom)).child(content));
         }
-        let edge_editor = parts.iter().find(|(part, [x, _, w, _])| *part == Part::Editor && x + w >= width - 0.5).filter(|_| !compact);
-        if let Some(&(_, [_, y, _, h])) = edge_editor {
-            section = section.child(self.edge_scrollbar_gutter(width - super::layout::CARD_MARGIN, y, h, cx));
+        // edgeScrollbar.ts: the margin beside every outer right card, the editor's, a side bar's or the panel's.
+        let outer_right = parts.iter().filter(|(_, [x, _, w, _])| x + w >= width - 0.5).map(|(_, [_, y, _, h])| (*y, y + h));
+        let span = outer_right.reduce(|(top, bottom), (y, end)| (top.min(y), bottom.max(end))).filter(|_| !compact);
+        if let Some((top, bottom)) = span {
+            section = section.child(self.edge_scrollbar_gutter(width - super::layout::CARD_MARGIN, top, bottom - top, cx));
         }
         let section = section
             .children(sashes.into_iter().map(|(sash, state, bounds)| self.part_sash(sash, state, bounds, cx)))

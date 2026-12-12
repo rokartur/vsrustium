@@ -932,15 +932,20 @@ impl Workbench {
             _ => None,
         };
         let slider = self.theme.color("scrollbarSlider.background");
+        let (workbench, group) = (cx.entity(), self.editors.id);
         div()
             .id("diff-overview")
+            .debug_selector(|| "diff-overview".into())
             .relative()
             .when_some(background, |ruler, background| ruler.bg(background))
             .on_scroll(cx.listener(|workbench, event: &ScrollEvent, window, cx| workbench.editor_wheel(event, window, cx)))
             .child(
                 canvas(
-                    |_, _, _| (),
-                    move |bounds, _, window, _| {
+                    // edgeScrollbar.ts: at the window's edge the ruler hands the modified editor's scrollbar a press.
+                    |bounds, window, _| crate::workbench::edge_scrollbar::at_window_edge(bounds, window).then(|| window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal)),
+                    move |bounds, probe, window, cx| {
+                        let edge = probe.map(|probe| (bounds, probe, scrollbar));
+                        workbench.update(cx, |workbench, _| workbench.note_edge_track(crate::workbench::edge_scrollbar::EdgeTarget::DiffOverview(group), edge));
                         let height = f32::from(bounds.size.height);
                         for (left, top, bottom, color) in &zones {
                             let (top, bottom) = (top / scroll_height * height, (bottom / scroll_height * height).max(top / scroll_height * height + 2.));

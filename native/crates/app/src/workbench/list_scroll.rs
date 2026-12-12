@@ -307,7 +307,7 @@ impl Workbench {
         let scroll = self.list_scroll(list);
         scroll.bars.set_shown(true, Instant::now());
         scroll.hide_timer = None;
-        if !scroll.bars.mouse_over && scroll.drag.is_none() {
+        if !scroll.bars.mouse_over && !scroll.bars.edge_hover && scroll.drag.is_none() {
             scroll.hide_timer = Some(cx.spawn(async move |workbench, cx| {
                 cx.background_executor().timer(HIDE_TIMEOUT).await;
                 workbench.update(cx, |workbench, cx| workbench.hide_list_scrollbars(list, cx)).ok();
@@ -318,7 +318,7 @@ impl Workbench {
 
     fn hide_list_scrollbars(&mut self, list: ListId, cx: &mut Context<Self>) {
         let scroll = self.list_scroll(list);
-        if !scroll.bars.mouse_over && scroll.drag.is_none() {
+        if !scroll.bars.mouse_over && !scroll.bars.edge_hover && scroll.drag.is_none() {
             scroll.bars.set_shown(false, Instant::now());
             self.notify_list_view(list, cx);
         }
@@ -508,16 +508,22 @@ impl Workbench {
                         tracks.push((window.insert_hitbox(track, HitboxBehavior::BlockMouse), track, axis, bar));
                     }
                 }
-                (list_hitbox, tracks)
+                // Above the tracks: the edge's probe of a vertical track at the window's right card margin.
+                let edge = vertical_bar.map(|bar| (Bounds::new(point(bounds.right() - px(vertical_size + bar_inset), bounds.top()), size(px(vertical_size), px(bar.track))), bar));
+                let edge = edge.filter(|(track, _)| super::edge_scrollbar::at_window_edge(*track, window)).map(|(track, bar)| (track, window.insert_hitbox(track, HitboxBehavior::Normal), bar));
+                (list_hitbox, tracks, edge)
             },
-            move |_, (list_hitbox, tracks), window, cx| {
+            move |_, (list_hitbox, tracks, edge), window, cx| {
                 // The bars are laid out from the list's bounds of the frame before, and a list may prepaint after this
                 // layer: one measured differently draws again.
                 if scroller.bounds() != bounds || scroller.max_position() != max {
                     super::part_view::redraw_after_frame(window, cx);
                 }
                 let view = window.current_view();
-                workbench.update(cx, |workbench, _| workbench.list_scroll(list).view = Some(view));
+                workbench.update(cx, |workbench, _| {
+                    workbench.list_scroll(list).view = Some(view);
+                    workbench.note_edge_track(super::edge_scrollbar::EdgeTarget::List(list), edge);
+                });
                 let mut sliders = Vec::new();
                 for (hitbox, track, axis, bar) in &tracks {
                     // multieditortabscontrol.css: the tabs' scrollbar is `cursor: default` in the pointer strip.
@@ -617,6 +623,16 @@ impl Workbench {
         Some((scroll.bars.mouse_over, scroll.hover_changed?))
     }
 
+    /// scrollableElement.ts `setEdgeHover`: the window's edge beside the vertical track reveals the scrollbars and keeps
+    /// them while the pointer stays there.
+    pub(super) fn set_list_edge_hover(&mut self, list: ListId, hovered: bool, cx: &mut Context<Self>) {
+        self.list_scroll(list).bars.edge_hover = hovered;
+        match hovered {
+            true => self.reveal_list_scrollbars(list, cx),
+            false => self.hide_list_scrollbars(list, cx),
+        }
+    }
+
     fn list_mouse_over(&mut self, list: ListId, over: bool, cx: &mut Context<Self>) {
         let scroll = self.list_scroll(list);
         scroll.bars.mouse_over = over;
@@ -629,7 +645,7 @@ impl Workbench {
 
     /// abstractScrollbar.ts `_onPointerDown`: off the slider the track jumps (a page with `scrollByPage`, else
     /// centering the slider on the pointer), then the slider follows the pointer.
-    fn press_list_scrollbar(&mut self, list: ListId, axis: Axis, bar: Scrollbar, offset: f32, pointer: f32, scroll_by_page: bool, cx: &mut Context<Self>) {
+    pub(super) fn press_list_scrollbar(&mut self, list: ListId, axis: Axis, bar: Scrollbar, offset: f32, pointer: f32, scroll_by_page: bool, cx: &mut Context<Self>) {
         let scroller = self.list_scroller(list);
         let position = scroller.position();
         let size = scroller.bounds().size;
