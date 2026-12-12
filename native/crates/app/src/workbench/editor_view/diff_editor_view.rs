@@ -165,7 +165,8 @@ impl Workbench {
                         workbench.try_open_document(uri, &Value::Null, &Value::Null, false, cx)?;
                     }
                 }
-                if let Some(view_type) = workbench.custom_diff_editor_for(&sides.1) {
+                let custom = workbench.custom_diff_editor_for(&sides.1).filter(|view_type| !workbench.exceeds_max_file_size(view_type, &[(&sides.0.scheme, &sides.0.path), (&sides.1.scheme, &sides.1.path)]));
+                if let Some(view_type) = custom {
                     return Ok(workbench.open_custom_editor(view_type, modified, Some((sides.0, label)), options, window, cx));
                 }
                 workbench.show_diff_editor(sides.0, sides.1, label, None, &options, window, cx);

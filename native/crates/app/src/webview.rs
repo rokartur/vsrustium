@@ -39,6 +39,10 @@ pub fn dispatch_page_keystroke(window: &mut gpui::Window, keystroke: gpui::Keyst
 }
 
 /// common/webview.ts `webviewRootResourceAuthority`.
+/// contextkeys.ts `IsEditContextSupportedContext`: whether pages have `EditContext`. WebKit (WKWebView on macOS 27,
+/// WebKitGTK) has none; WebView2 is Chromium, which has it since 121.
+pub const EDIT_CONTEXT_SUPPORTED: bool = cfg!(target_os = "windows");
+
 const RESOURCE_AUTHORITY: &str = "vscode-resource.vscode-cdn.net";
 /// The host page's site; index.html only checks that the hostname starts with the parent origin hash.
 const HOST_SITE: &str = "vscode-webview.vscode-cdn.net";

@@ -483,6 +483,7 @@ impl Workbench {
     /// The context keys the keybindings' `when` clauses see: the keys extensions set, then the focused part's.
     pub fn key_context(&self, window: &Window) -> HashMap<String, Value> {
         let mut context = self.settings.lock().unwrap().configuration.context_keys();
+        context.insert("isEditContextSupported".into(), json!(crate::webview::EDIT_CONTEXT_SUPPORTED));
         context.extend(self.context_keys.clone());
         // update.ts CONTEXT_UPDATE_STATE.
         context.insert("updateState".into(), json!(self.update_state.type_name()));
