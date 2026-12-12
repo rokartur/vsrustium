@@ -204,6 +204,8 @@ fn the_change_color_and_change_icon_commands_open_the_panel_on_its_own(cx: &mut 
     let (workbench, cx) = workbench(cx, "commands");
     workbench.update_in(cx, |workbench, window, cx| {
         workbench.create_terminal(None, false, window, cx);
+        // A Linux default profile names its own icon (CI linux arm64), which leaves Reset to Default unchecked.
+        workbench.terminal_view.active_instance_mut().unwrap().launch.icon = None;
         workbench.execute_command("workbench.action.terminal.changeIconActiveTab", Vec::new(), window, cx);
         let menu = workbench.context_menu.as_ref().expect("the panel shows on its own");
         assert!(menu.levels.len() == 1 && menu.levels[0].content);
