@@ -297,7 +297,7 @@ mod workspace_trust_view;
 mod workspace_watcher;
 
 use std::cell::Cell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::ops::Range;
 use std::path::PathBuf;
 use std::rc::Rc;
