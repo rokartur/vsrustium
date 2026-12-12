@@ -523,20 +523,23 @@ impl Workbench {
             return div().flex_1().child(div().ml(px(20.)).mt(px(13.)).child("No features contributed."));
         }
         let selected = editor.feature.min(features.len() - 1);
-        let mut list = div().w(px(200.)).flex_none().flex().flex_col().pt(px(8.));
+        let list_width = extension_features::features_list_width(features.iter().map(|(_, label)| *label), window);
+        let mut list = div().w(px(list_width)).flex_none().flex().flex_col().pt(px(8.));
         for (index, (_, label)) in features.iter().enumerate() {
             let path = editor.path.clone();
             list = list.child(
                 div()
                     .id(("feature", index))
                     .cursor_pointer()
+                    .debug_selector(move || format!("feature-row-{index}"))
                     .h(px(22.))
                     .px(px(20.))
+                    .overflow_hidden()
                     .flex()
                     .items_center()
                     .when(index == selected, |row| row.bg(self.color("list.inactiveSelectionBackground")))
                     .hover(|row| row.bg(self.color("list.hoverBackground")))
-                    .child(label.to_string())
+                    .child(div().debug_selector(move || format!("feature-label-{index}")).flex_none().whitespace_nowrap().child(label.to_string()))
                     .on_click(cx.listener(move |workbench, _: &ClickEvent, _, cx| {
                         if let Some(editor) = workbench.extension_editors.iter_mut().find(|editor| editor.path == path) {
                             editor.feature = index;
@@ -762,17 +765,16 @@ mod tests {
         assert_eq!(*ran.borrow(), ["update.showCurrentReleaseNotes"]);
     }
 
-    /// extensionEditor.test.ts "wraps the long words of the tables of the Features tab when they would hide columns"
-    /// (#351603): in a narrow editor, the Settings table of Markdown Language Features keeps every column in view.
-    #[gpui::test]
-    fn the_features_tab_fits_its_table_to_a_narrow_editor(cx: &mut gpui::TestAppContext) {
+    /// The Settings feature of Markdown Language Features in an editor 900px wide, the side bar hidden; with its count of features.
+    fn show_markdown_settings_feature(cx: &mut gpui::TestAppContext) -> (gpui::Entity<Workbench>, &mut gpui::VisualTestContext, usize) {
         let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
         let theme = crate::theme::load_theme(&[exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
         let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
         cx.simulate_resize(gpui::size(px(900.), px(600.)));
         let markdown = exthost::scan::scan_extension(&app_root.join("extensions/markdown-language-features"), true).unwrap();
+        let features = extension_features::features(&markdown.description, false);
+        let settings = features.iter().position(|(id, _)| *id == "configuration").expect("the extension has settings");
         workbench.update_in(cx, |workbench, window, cx| {
-            let settings = extension_features::features(&markdown.description, false).iter().position(|(id, _)| *id == "configuration").expect("the extension has settings");
             workbench.extensions_viewlet.installed = vec![markdown];
             let extension = workbench.find_extension("vscode.markdown-language-features").unwrap();
             workbench.open_extension_editor(extension, false, window, cx);
@@ -782,10 +784,30 @@ mod tests {
             workbench.set_part_hidden(super::super::layout::Part::SideBar, true, cx);
         });
         cx.run_until_parked();
+        (workbench, cx, features.len())
+    }
+
+    /// extensionEditor.test.ts "wraps the long words of the tables of the Features tab when they would hide columns"
+    /// (#351603): in a narrow editor, the Settings table of Markdown Language Features keeps every column in view.
+    #[gpui::test]
+    fn the_features_tab_fits_its_table_to_a_narrow_editor(cx: &mut gpui::TestAppContext) {
+        let (_workbench, cx, _) = show_markdown_settings_feature(cx);
         let content = cx.debug_bounds("feature-content").expect("the Features tab draws the feature");
         for (column, selector) in ["feature-header-0", "feature-header-1", "feature-header-2"].into_iter().enumerate() {
             let header = cx.debug_bounds(selector).expect("the table draws its header");
             assert!(header.right() <= content.right(), "column {column} ends at {:?}, past the feature at {:?}", header.right(), content.right());
+        }
+    }
+
+    /// extensionEditor.test.ts "shows the whole labels of the list of features of the Features tab next to the feature
+    /// that it shows" (#351760): every row is as wide as `.features-list-measure` measures its label, 44px of padding with it.
+    #[gpui::test]
+    fn the_features_list_shows_its_whole_labels(cx: &mut gpui::TestAppContext) {
+        let (_workbench, cx, count) = show_markdown_settings_feature(cx);
+        for index in 0..count {
+            let row = cx.debug_bounds(format!("feature-row-{index}").leak()).expect("the list draws every feature");
+            let label = cx.debug_bounds(format!("feature-label-{index}").leak()).expect("the row draws its label");
+            assert!(row.size.width >= label.size.width + px(44.), "feature {index}'s row is {:?} wide for a label {:?} wide", row.size.width, label.size.width);
         }
     }
 }

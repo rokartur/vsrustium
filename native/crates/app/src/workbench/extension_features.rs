@@ -630,6 +630,14 @@ pub(super) fn feature_column_widths(headers: &[&str], rows: &[Vec<Cell>], window
     columns.into_iter().enumerate().map(|(column, widths)| widths.padded(if column + 1 == count { 8. } else { 20. })).collect()
 }
 
+/// extensionFeaturesTab.ts: the list keeps its default 200px unless its widest row, `.features-list-measure`'s 24px
+/// padding and the item's 10px at each side, needs more (#351760).
+pub(super) fn features_list_width(labels: impl IntoIterator<Item = &'static str>, window: &Window) -> f32 {
+    let ui_font = window.text_style().font();
+    let widest = labels.into_iter().map(|label| lines_widths(label, &ui_font, 13., window).max).fold(0., f32::max);
+    (widest + 44.).ceil().max(200.)
+}
+
 fn cell_widths(cell: &Cell, ui_font: &gpui::Font, window: &Window) -> ColumnWidths {
     match cell {
         Cell::Text(text) => lines_widths(text, ui_font, 13., window),
