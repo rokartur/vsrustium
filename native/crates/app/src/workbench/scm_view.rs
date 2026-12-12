@@ -184,16 +184,7 @@ impl Workbench {
         }
         match change {
             ScmChange::None => return Outcome::done(),
-            ScmChange::Registered(handle) => self.scm_registered(handle, args.get(7).cloned().unwrap_or(Value::Null), cx),
-            // scmViewService.ts `onDidAddRepository`'s autorun on `isHidden`, in the order of the changes.
-            ScmChange::HiddenChanged(changes) => {
-                for (handle, hidden) in changes {
-                    match hidden {
-                        true => self.remove_scm_repository_view(handle, cx),
-                        false => self.add_scm_repository_view(handle, cx),
-                    }
-                }
-            }
+            ScmChange::Registered(handle) => self.scm_registered(handle, args.get(6).cloned().unwrap_or(Value::Null), cx),
             ScmChange::Changed => {}
         }
         if method == "$spliceResourceStates" {
@@ -239,25 +230,23 @@ impl Workbench {
             self.scm.input_models.insert(handle, (scheme.to_string(), path));
             self.editors_changed(cx);
         }
-        if self.scm.model.provider(handle).is_some_and(|provider| !provider.hidden) {
-            self.add_scm_repository_view(handle, cx);
-        }
+        self.add_scm_repository_view(handle, cx);
         self.restore_scm_input(handle, cx);
         self.load_expanded_scm_artifacts(handle, cx);
     }
 
-    /// scmViewService.ts `addRepositoryView`: a repository registered or shown again, focused when nothing is.
+    /// scmViewService.ts `onDidAddRepository`: a repository registered, focused when nothing is.
     fn add_scm_repository_view(&mut self, handle: u64, cx: &mut Context<Self>) {
         self.eventually_finish_scm_loading(cx);
         let focus = self.show_added_scm_repository(handle);
         self.sync_scm_tree_selection();
         self.sync_scm_repository_menus();
-        if focus && self.focused_scm_provider().is_none_or(|focused| focused.hidden || self.scm.focused.is_none()) {
+        if focus && self.focused_scm_provider().is_none() {
             self.focus_scm_repository(Some(handle));
         }
     }
 
-    /// scmViewService.ts `removeRepositoryView`: a repository unregistered or hidden. With none left shown the first
+    /// scmViewService.ts `onDidRemoveRepository`: a repository unregistered. With none left shown the first
     /// repository shows, and the first shown repository takes the removed one's focus.
     fn remove_scm_repository_view(&mut self, handle: u64, cx: &mut Context<Self>) {
         self.eventually_finish_scm_loading(cx);
@@ -386,9 +375,9 @@ impl Workbench {
         }));
     }
 
-    /// scmViewService.ts `repositories`: every repository but hidden ones, in the sort key's order.
+    /// scmViewService.ts `repositories`: every repository, in the sort key's order.
     pub(in crate::workbench) fn scm_repositories(&self) -> Vec<&Provider> {
-        let mut providers: Vec<&Provider> = self.scm.model.providers.iter().filter(|provider| !provider.hidden).collect();
+        let mut providers: Vec<&Provider> = self.scm.model.providers.iter().collect();
         match self.scm_repository_sort_key() {
             "name" => providers.sort_by_key(|provider| self.scm_repository_name(provider)),
             "path" => providers.sort_by(|a, b| compare_repository_root_paths(a.root_uri["path"].as_str().unwrap_or_default(), b.root_uri["path"].as_str().unwrap_or_default())),
@@ -523,7 +512,7 @@ impl Workbench {
             .model
             .providers
             .iter()
-            .filter(|provider| !provider.hidden && provider.root_uri["scheme"] == json!(scheme) && provider.root_uri["path"].as_str().is_some_and(|root| path.starts_with(root)))
+            .filter(|provider| provider.root_uri["scheme"] == json!(scheme) && provider.root_uri["path"].as_str().is_some_and(|root| path.starts_with(root)))
             .max_by_key(|provider| provider.root_uri["path"].as_str().map_or(0, str::len))
     }
 

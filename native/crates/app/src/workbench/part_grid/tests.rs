@@ -439,7 +439,7 @@ fn the_source_control_and_extensions_items_badge_their_counts(cx: &mut TestAppCo
     assert!(!badges("workbench.view.extensions", window_cx).iter().any(|badge| matches!(badge, Badge::Number(1..))));
 
     let input = json!({ "scheme": "vscode-scm", "path": "git/scm0/input" });
-    let register = [json!(0), Value::Null, json!("git"), json!("Git"), json!({ "scheme": "file", "path": "/w" }), Value::Null, json!(false), input];
+    let register = [json!(0), Value::Null, json!("git"), json!("Git"), json!({ "scheme": "file", "path": "/w" }), Value::Null, input];
     workbench.update_in(window_cx, |workbench, window, cx| {
         drop(workbench.handle_scm_request("$registerSourceControl", &register, window, cx));
         drop(workbench.handle_scm_request("$updateSourceControl", &[json!(0), json!({ "count": 3 })], window, cx));

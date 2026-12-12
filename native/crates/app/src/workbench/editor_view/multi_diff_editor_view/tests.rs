@@ -255,7 +255,7 @@ fn an_scm_group_editor_follows_the_group_and_keeps_each_file_state(cx: &mut Test
     };
     let input = json!({ "scheme": "vscode-scm", "path": "git/scm0/input" });
     let request = |cx: &mut VisualTestContext, method: &str, args: Vec<Value>| workbench.update_in(cx, |workbench, window, cx| drop(workbench.handle_scm_request(method, &args, window, cx)));
-    request(cx, "$registerSourceControl", vec![json!(0), Value::Null, json!("git"), json!("Git"), json!({ "scheme": "file", "path": root }), Value::Null, json!(false), input]);
+    request(cx, "$registerSourceControl", vec![json!(0), Value::Null, json!("git"), json!("Git"), json!({ "scheme": "file", "path": root }), Value::Null, input]);
     request(cx, "$registerGroups", vec![json!(0), json!([[2, "workingTree", "Changes", {}, false]]), json!([[2, [[0, 0, [raw(1, "a.txt")]]]]])]);
     let options = json!({ "title": "Changes", "repositoryUri": { "scheme": "file", "path": root }, "resourceGroupId": "workingTree" });
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("_workbench.openScmMultiDiffEditor", vec![options], window, cx)));
