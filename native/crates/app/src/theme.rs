@@ -1773,6 +1773,8 @@ mod tests {
             ("Dark Modern", "tab.activeForeground", "#ffffffff"),
             ("Default High Contrast", "tab.inactiveForeground", "#ffffffff"),
             ("Default High Contrast Light", "tab.activeForeground", "#292929ff"),
+            // 2026-dark.json (1.150.0, #350022) outlines the current find match.
+            ("Dark 2026", "editor.findMatchBorder", "#3994bcff"),
         ];
         for (theme, key, expected) in cases {
             assert_eq!(builtin_theme(theme).color(key).map(hex).as_deref(), Some(expected), "{theme} {key}");
