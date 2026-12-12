@@ -1,6 +1,6 @@
 //! modernUI edgeScrollbar.ts (#351424): the floating cards' margin at the window's right edge hands a hover and a press
 //! beside a vertical scrollbar of the outer right card to that scrollbar: a code editor's in any group, or a list's or
-//! tree's in a side bar, the panel or an editor at that edge. Each scrollbar notes its track as it paints; the gutter
+//! tree's or a terminal's in a side bar, the panel or an editor at that edge. Each scrollbar notes its track as it paints; the gutter
 //! finds the one beside the pointer.
 
 use std::collections::HashMap;
@@ -19,6 +19,8 @@ pub(super) enum EdgeTarget {
     /// The diff overview ruler of this group, which hands the press to the modified editor's scrollbar.
     DiffOverview(u32),
     List(ListId),
+    /// The xterm scrollbar of this terminal.
+    Terminal(u32),
 }
 
 /// A vertical track at the window's right card margin when it last painted, the hitbox a press at its right edge must
@@ -101,6 +103,7 @@ impl Workbench {
         match target {
             EdgeTarget::Editor(_) | EdgeTarget::DiffOverview(_) => self.set_editor_edge_hover(hovered, cx),
             EdgeTarget::List(list) => self.set_list_edge_hover(list, hovered, cx),
+            EdgeTarget::Terminal(id) => self.set_terminal_edge_hover(id, hovered, cx),
         }
     }
 
@@ -120,6 +123,7 @@ impl Workbench {
                 let scroll_by_page = self.setting("workbench.list.scrollByPage") == json!(true);
                 self.press_list_scrollbar(list, Axis::Vertical, bar, offset, f32::from(y), scroll_by_page, cx);
             }
+            EdgeTarget::Terminal(id) => self.press_terminal_scrollbar(id, offset, f32::from(y), cx),
         }
     }
 }

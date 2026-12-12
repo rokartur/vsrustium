@@ -74,7 +74,10 @@ pub struct TerminalView {
     pub(super) metrics: Option<CellMetrics>,
     /// Where each instance's pane painted, for its mouse events.
     pub(super) pane_bounds: HashMap<u32, Bounds<Pixels>>,
-    hovered: Option<u32>,
+    pub(super) hovered: Option<u32>,
+    /// The terminal whose scrollbar the window's edge gutter hovers (edgeScrollbar.ts `setHovered`).
+    pub(super) scrollbar_edge_hovered: Option<u32>,
+    pub(super) scrollbar_drag: Option<super::terminal_scrollbar::TerminalSliderDrag>,
     /// The tab row under the pointer, whose inline actions show: gpui `group_hover` toggling their display panics.
     tab_hovered: Option<u32>,
     /// The instance a left button drag selects in.
@@ -209,6 +212,8 @@ impl TerminalView {
             metrics: None,
             pane_bounds: HashMap::new(),
             hovered: None,
+            scrollbar_edge_hovered: None,
+            scrollbar_drag: None,
             tab_hovered: None,
             selecting: None,
             scroll_remainder: 0.,
@@ -1717,6 +1722,7 @@ impl Workbench {
             .cursor_text()
             .when(border_left, |pane| pane.border_l_1().border_color(border))
             .child(canvas(|_, _, _| {}, move |bounds, _, window, cx| entity.update(cx, |workbench, cx| workbench.paint_terminal_pane(id, bounds, window, cx))).size_full())
+            .child(self.terminal_scrollbar(id, cx))
             .children(self.terminal_sticky_scroll_hit_area(id, cx))
             .children(self.terminal_resize_overlay(id))
             .children(self.terminal_command_guide(id))

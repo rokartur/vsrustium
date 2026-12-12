@@ -191,6 +191,7 @@ mod terminal_initial_hint;
 mod terminal_quick_fix;
 mod terminal_resize_overlay;
 mod output_compound;
+mod terminal_scrollbar;
 mod terminal_sticky_scroll;
 mod task_configure;
 pub mod task_matcher_prompt;
