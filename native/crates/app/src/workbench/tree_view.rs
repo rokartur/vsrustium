@@ -143,7 +143,7 @@ pub(super) fn static_id(id: &str) -> &'static str {
 /// viewsExtensionPoint.ts: the tree and webview views of every container, in extension order.
 pub(super) fn contributed_views(extensions: &[exthost::scan::ScannedExtension]) -> Vec<ContributedView> {
     let mut known_containers: HashSet<String> = ["explorer", "debug", "scm", "remote"].map(String::from).into();
-    known_containers.extend(super::view_containers::valid_view_containers(extensions).into_iter().filter(|(_, location, _)| ["activitybar", "panel", "secondarySidebar"].contains(location)).filter_map(|(_, _, descriptor)| descriptor["id"].as_str().map(String::from)));
+    known_containers.extend(super::view_containers::valid_view_containers(extensions).into_iter().filter_map(|(_, _, descriptor)| descriptor["id"].as_str().map(String::from)));
     known_containers.extend(crate::command_palette::REFERENCE["viewContainers"].as_array().expect("an array").iter().filter_map(|id| id.as_str()?.strip_prefix("workbench.view.extension.").map(String::from)));
     let built_in_views = crate::command_palette::REFERENCE["viewIds"].as_array().expect("an array");
     let mut ids = HashSet::new();
@@ -682,7 +682,7 @@ impl Workbench {
         let label = self.tree_item_label(item);
         // `description: true`: the resource's folder as the label service shows it, relative to the workspace.
         let description = match item.dto["description"] {
-            Value::Bool(true) => item.dto["resourceUri"]["path"].as_str().and_then(|path| std::path::Path::new(path).parent()).map(|folder| crate::quick_input::path_label(folder, self.workspace())),
+            Value::Bool(true) => super::host_requests::uri_parts(&item.dto["resourceUri"]).ok().and_then(|(_, path)| path.parent().map(|folder| crate::quick_input::path_label(folder, self.workspace()))),
             _ => item.description(),
         };
         let clicked = handle.clone();
@@ -757,7 +757,7 @@ impl Workbench {
     }
 
     fn tree_item_icon(&self, item: &TreeItem, foreground: gpui::Rgba) -> Option<Div> {
-        let resource = item.dto["resourceUri"]["path"].as_str().map(std::path::PathBuf::from);
+        let resource = super::host_requests::uri_parts(&item.dto["resourceUri"]).ok().map(|(_, path)| path);
         match item.theme_icon() {
             Some("file" | "folder") | None if item.dto["icon"].is_null() => {
                 let path = resource?;

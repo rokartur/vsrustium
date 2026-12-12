@@ -205,7 +205,9 @@ impl Workbench {
             self.reset_keybinding_hold_mode(cx);
         }
         let native_event = crate::keyboard_layout::current_key_event();
-        if native_event.is_some() {
+        // Windows has no native event to read; its layout check is one GetKeyboardLayout per key. Tests keep the
+        // US key codes, as macOS tests have no native event.
+        if native_event.is_some() || (keybindings::OS == keybindings::Os::Windows && cfg!(not(test))) {
             self.refresh_keyboard_mapper();
         }
         let chord = crate::keyboard_mapper::event_chord(keystroke);
@@ -223,7 +225,7 @@ impl Workbench {
             return;
         }
         // The menu's own key handlers run before the window's keybindings.
-        if self.context_menu_key(keystroke, window, cx) || self.custom_dialog_key(keystroke, window, cx) || self.accessible_view_key(keystroke, window, cx) || self.icon_select_box_key(keystroke, window, cx) || self.update_tooltip_key(keystroke, window, cx) || self.breadcrumbs_picker_key(keystroke, window, cx) {
+        if self.menubar_key(keystroke, window, cx) || self.context_menu_key(keystroke, window, cx) || self.custom_dialog_key(keystroke, window, cx) || self.accessible_view_key(keystroke, window, cx) || self.icon_select_box_key(keystroke, window, cx) || self.update_tooltip_key(keystroke, window, cx) || self.breadcrumbs_picker_key(keystroke, window, cx) {
             cx.stop_propagation();
             return;
         }
@@ -234,6 +236,9 @@ impl Workbench {
         if chord.is_modifier_key() {
             self.log_keybinding("\\ Keyboard event cannot be dispatched in keydown phase.");
             if is_lone_modifier_up(keystroke) {
+                if keystroke.key == "alt" {
+                    self.menubar_alt_released(window, cx);
+                }
                 self.single_modifier_dispatch(chord, window, cx);
             }
             return;
@@ -281,7 +286,15 @@ impl Workbench {
         }
         // hoverService.ts `_keyDown` with hideOnKeyDown, which every workbench hover delegate sets; a sticky hover
         // registers no key listener; QuickInputHoverDelegate turns hideOnKeyDown off.
-        if !self.finish_dispatch(resolution, chord, in_chord_mode, window, cx) && !self.hovers.stays_on_key_down() {
+        if self.finish_dispatch(resolution, chord, in_chord_mode, window, cx) {
+            return;
+        }
+        // menubar.ts's window keydown listener: Alt+mnemonic opens its menu unless a keybinding took the key.
+        if self.menubar_mnemonic_key(keystroke, window, cx) {
+            cx.stop_propagation();
+            return;
+        }
+        if !self.hovers.stays_on_key_down() {
             self.hide_hover_on_key_down(window, cx);
         }
     }
@@ -643,7 +656,7 @@ impl Workbench {
             context.insert("editorHasSelection".into(), json!(editor.selections.iter().any(|selection| !selection.is_empty())));
             context.insert("editorHasMultipleSelections".into(), json!(editor.selections.len() > 1));
             context.insert("selectionAnchorSet".into(), json!(editor.selection_anchor.is_some()));
-            context.insert("emptyEditorHintActionsVisible".into(), json!(self.empty_editor_hint_actions_visible()));
+            context.insert("emptyEditorHintVisible".into(), json!(self.empty_editor_hint_visible()));
             context.insert("editorTabMovesFocus".into(), json!(self.tab_focus_mode()));
             context.insert("editorColumnSelection".into(), json!(self.editor_option(editor, &COLUMN_SELECTION)));
             context.insert("foldingEnabled".into(), json!(self.editor_option(editor, &FOLDING)));
@@ -761,7 +774,8 @@ impl Workbench {
         self.commands.register("workbench.action.openGlobalKeybindingsFile", |workbench, _, window, cx| workbench.open_keybindings_file(window, cx));
         self.commands.register("workbench.action.inspectKeyMappings", |workbench, _, window, cx| {
             let resolved = keybindings::dump_resolve_keybinding_debug_info(&workbench.keybindings.defaults, &workbench.keybindings.overrides);
-            workbench.open_untitled_with_contents(&crate::keyboard_layout::dump_debug_info(crate::keyboard_mapper::current().as_deref(), &resolved), window, cx);
+            let mapper_info = crate::keyboard_mapper::current().map(|mapper| mapper.dump_debug_info()).or_else(|| crate::keyboard_mapper::current_windows().map(|mapper| mapper.dump_debug_info()));
+            workbench.open_untitled_with_contents(&crate::keyboard_layout::dump_debug_info(mapper_info, &resolved), window, cx);
             Outcome::done()
         });
         self.commands.register("workbench.action.inspectKeyMappingsJSON", |workbench, _, window, cx| {
