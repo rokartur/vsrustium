@@ -1361,6 +1361,35 @@ mod tests {
         std::fs::remove_dir_all(user).unwrap();
     }
 
+    /// explorerFilesFilter.test.ts (1.150.0 #351425): a nested `.gitignore` inherits root rules found after it and
+    /// stops inheriting them once the root file is deleted; a saved file replaces its earlier rules.
+    #[test]
+    fn nested_gitignore_follows_edits_and_deletes_of_its_parents() {
+        let root = std::env::temp_dir().join(format!("explorer-gitignore-edit-test-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("Node_Modules")).unwrap();
+        std::fs::write(root.join("Node_Modules/.gitignore"), "").unwrap();
+        std::fs::write(root.join("Node_Modules/test.txt"), "").unwrap();
+        let user = root.with_extension("user");
+        std::fs::create_dir_all(&user).unwrap();
+        let settings = Arc::new(Mutex::new(Settings::load(config::registry::Registry::with_extensions(&[]), user.clone(), None)));
+        settings.lock().unwrap().update_value_derived("explorer.excludeGitIgnore", Some(&json!(true))).unwrap();
+        let mut tree = FileTree::new(Workspace::folder(root.clone()), settings);
+        tree.expand(&root.join("Node_Modules"));
+        let shows_test = |tree: &FileTree| names(tree).iter().any(|(name, _)| name == "test.txt");
+        assert!(shows_test(&tree));
+
+        std::fs::write(root.join(".gitignore"), "test.txt").unwrap();
+        let after_root_added = shows_test(&tree);
+        std::fs::remove_file(root.join(".gitignore")).unwrap();
+        let after_root_deleted = shows_test(&tree);
+        std::fs::write(root.join("Node_Modules/.gitignore"), "test.txt").unwrap();
+        let after_nested_saved = shows_test(&tree);
+        std::fs::write(root.join("Node_Modules/.gitignore"), "\nnode_modules").unwrap();
+        assert_eq!([after_root_added, after_root_deleted, after_nested_saved, shows_test(&tree)], [false, true, false, true]);
+        std::fs::remove_dir_all(root).unwrap();
+        std::fs::remove_dir_all(user).unwrap();
+    }
+
     /// explorerFilesFilter.test.ts (1.150.0 #352205): exclude patterns and exceptions match with the disk's casing,
     /// case-insensitively off Linux.
     #[test]
