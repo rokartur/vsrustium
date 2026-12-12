@@ -666,6 +666,9 @@ impl Render for Workbench {
         self.update_multi_diff_editor();
         self.append_multi_diff_layout_logs();
         self.lay_out_floating_comment_widgets(window);
+        if std::mem::take(&mut self.comments.floating.dock_zones_changed) {
+            part_view::redraw_after_frame(window, cx);
+        }
         self.follow_symbol_navigation();
         self.follow_definition_link(cx);
         self.refresh_selection_highlights(window);

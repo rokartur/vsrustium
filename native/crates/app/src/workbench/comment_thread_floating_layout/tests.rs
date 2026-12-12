@@ -223,6 +223,20 @@ fn reveal_shows_the_whole_widget_when_it_does_not_fit_with_the_code() {
     assert_eq!(reveal_scroll_top(tall_code, span(1500., 2200.), 0., 600.), Some(1492.));
 }
 
+#[test]
+fn should_dock_the_widgets_when_the_editor_is_too_narrow_for_them_to_leave_enough_columns_of_code_beside_them() {
+    // 20 columns of 8px characters, the gap after the code, the narrowest default width and the margin take 512px.
+    let docked = [should_dock_floating_widgets(511., 8.), should_dock_floating_widgets(512., 8.), should_dock_floating_widgets(500., 7.), should_dock_floating_widgets(540., 10.)];
+    assert_eq!(docked, [true, false, false, true]);
+}
+
+#[test]
+fn view_zone_offset_stacks_a_view_zone_below_the_zones_before_it_after_the_same_line() {
+    let zones = [(1, 3, 50.), (2, 5, 20.), (3, 5, 30.), (4, 5, 40.), (5, 8, 60.)];
+    let offsets = [view_zone_offset(&zones, 2), view_zone_offset(&zones, 4), view_zone_offset(&zones, 5), view_zone_offset(&zones, 6)];
+    assert_eq!(offsets, [Some((5, 0.)), Some((5, 50.)), Some((8, 0.)), None]);
+}
+
 const CODE: Span = Span { top: 1000., bottom: 1020. };
 const COLLAPSED_REPLY: ContentHeights = ContentHeights { fixed: 100., comments: 2000. };
 const EXPANDED_REPLY: ContentHeights = ContentHeights { fixed: 180., comments: 2000. };

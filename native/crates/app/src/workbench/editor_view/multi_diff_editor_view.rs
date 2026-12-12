@@ -646,7 +646,7 @@ impl Workbench {
         true
     }
 
-    fn active_multi_diff_mut(&mut self) -> Option<&mut MultiDiffInput> {
+    pub(in crate::workbench) fn active_multi_diff_mut(&mut self) -> Option<&mut MultiDiffInput> {
         let id = self.editors.active_tab()?.model_id;
         self.editors.multi_diffs.get_mut(&id)
     }

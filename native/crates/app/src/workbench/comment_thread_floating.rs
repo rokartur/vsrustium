@@ -11,13 +11,14 @@ use super::Workbench;
 use super::comment_node::{REACTIONS_ROW, comment_text};
 use super::comment_thread_floating_layout::{
     BesideLines, ChosenSize, ContentHeights, ContentWidths, EDGE_MARGIN, Layout, MIN_HEIGHT, Obstacle, OutlineCorner, PlacementRequest, Point, Rect, Size, SizeModel, SizeRange, Span, centered_top, clamp, connector_points,
-    default_floating_widget_width, floating_widget_placement, is_in_the_way_of, placement_beside_lines, rects_intersect, reveal_scroll_top, rows_outline, width_beside_code,
+    default_floating_widget_width, floating_widget_placement, is_in_the_way_of, placement_beside_lines, rects_intersect, reveal_scroll_top, rows_outline, should_dock_floating_widgets, view_zone_offset,
+    width_beside_code,
 };
 use super::list_scroll::ListId;
 use super::comment_thread_widget::{BODY_LINE, COMMENT_CHROME, EDIT_FORM, Place, REPLY_EDITOR_FORM, ThreadWidget, additional_actions, floating_additional_actions_height};
 use super::peek_view::UI_FONT;
 use crate::editor::injected_text::InjectionOwner;
-use crate::editor::{OpenEditor, Scroll, VERTICAL_SCROLLBAR_WIDTH, Viewport, column_x};
+use crate::editor::{OpenEditor, Position, Scroll, VERTICAL_SCROLLBAR_WIDTH, Viewport, column_x};
 use crate::menus::{MenuAction, MenuId, menu_actions};
 
 #[cfg(test)]
@@ -64,6 +65,12 @@ pub(super) struct Floating {
     /// A reveal still to do: Some(true) places a widget for code in view within the view (a new comment's).
     pending_reveal: Option<bool>,
     comments_scroll: ScrollHandle,
+    /// `_isDocked`: below its code in a view zone of the editor, as wide as the code area, instead of over the code.
+    docked: bool,
+    /// `FloatingWidgetDockZone`: the view zone a docked widget sits in.
+    dock_zone: Option<u32>,
+    /// `_initialDockedHeight`: the docked height the user last chose for any widget, when this one docked.
+    initial_docked_height: Option<f32>,
 }
 
 impl Floating {
@@ -79,9 +86,20 @@ impl Floating {
             pending_placement: Some(true),
             pending_reveal: reveal.then_some(true),
             comments_scroll: ScrollHandle::new(),
+            docked: false,
+            dock_zone: None,
+            initial_docked_height: None,
         }
     }
+
+    /// The view zone a docked widget sits in, which goes with the widget.
+    pub(super) fn dock_zone(&self) -> Option<u32> {
+        self.dock_zone
+    }
 }
+
+/// `AUTOMATIC_DOCKED_LAYOUT`: a docked widget that hasn't floated yet; it's placed among the others once it floats.
+const AUTOMATIC_DOCKED_LAYOUT: Layout = Layout { offset_top: None, left: 0., width: 0., height: None, docked_height: None, is_chosen_by_user: false };
 
 /// Where a widget is placed and the size it's placed at (`ISizedFloatingWidgetPlacement`).
 #[derive(Clone, Copy)]
@@ -101,6 +119,8 @@ pub(super) struct FloatingWidgets {
     chosen_size: ChosenSize,
     front: Option<WidgetKey>,
     gesture: Option<Gesture>,
+    /// A dock zone changed after the hosts' line tops were measured: the frame is drawn again.
+    pub(super) dock_zones_changed: bool,
 }
 
 type WidgetKey = (u64, u64, u32);
@@ -389,12 +409,59 @@ impl Item<'_> {
         self.geometry.vertical_bounds()
     }
 
+    /// `_getDocumentTop`: where the layout puts the widget, or below its code in its view zone when docked.
     fn document_top(&self, layout: &Layout, height: f32, frame: EditorFrame) -> f32 {
+        if self.floating.docked {
+            return self.dock_zone_top().unwrap_or(self.code_span().bottom) + EDGE_MARGIN;
+        }
         self.floating.size.top(layout.offset_top, self.code_span(), height, frame.scrollable_height)
     }
 
-    /// `getDocumentRect`.
+    /// `FloatingWidgetDockZone.getTop`: the bottom of the line the zone is after, below the zones before it there.
+    fn dock_zone_top(&self) -> Option<f32> {
+        let editor = self.geometry.editor;
+        let zones: Vec<(u32, usize, f32)> = editor.view_zones.iter().zip(editor.view_zones_after_lines()).map(|(zone, (after_line, height))| (zone.id, after_line, height)).collect();
+        let (after_line, offset) = view_zone_offset(&zones, self.floating.dock_zone?)?;
+        let line_end = if after_line == 0 { 0. } else { self.geometry.line_bottom(after_line - 1) };
+        Some(line_end + offset)
+    }
+
+    /// `_shouldDock`: an editor without a size leaves the widget as it is.
+    fn should_dock(&self, frame: EditorFrame) -> bool {
+        if frame.right <= 0. {
+            return self.floating.docked;
+        }
+        should_dock_floating_widgets(frame.right, frame.viewport.char_width)
+    }
+
+    /// `_setDockedState`.
+    fn set_docked(&mut self, docked: bool, chosen_size: ChosenSize) {
+        self.floating.docked = docked;
+        if docked {
+            self.floating.initial_docked_height = chosen_size.docked_height;
+        }
+    }
+
+    /// `_getChosenHeight`: docked, the docked height the user chose for it or last for any widget.
+    fn chosen_height(&self, layout: &Layout) -> Option<f32> {
+        if self.floating.docked { layout.docked_height.or(self.floating.initial_docked_height) } else { layout.height }
+    }
+
+    /// The view zone a docked widget needs: after its code's last line, with room for the connector above and a margin
+    /// below; None for a floating widget.
+    fn wanted_dock_zone(&self) -> Option<(Option<Position>, f32)> {
+        if !self.floating.docked || self.floating.layout.is_none() {
+            return None;
+        }
+        let anchor = self.geometry.lines().map(|lines| Position::new(lines.end, 0));
+        Some((anchor, self.floating.height.ceil() + 2. * EDGE_MARGIN))
+    }
+
+    /// `getDocumentRect`: None too while docked, below the code rather than over it.
     fn rect(&self, frame: EditorFrame) -> Option<Obstacle> {
+        if self.floating.docked {
+            return None;
+        }
         let layout = self.floating.layout.as_ref()?;
         let (width, height) = (self.floating.width, self.floating.height);
         let rect = Rect { top: self.document_top(layout, height, frame), left: self.floating.left, width, height };
@@ -424,15 +491,16 @@ impl Item<'_> {
         Size { width, height: self.floating.size.height(self.content.heights(width), chosen_height) }
     }
 
-    /// `_applySize`.
+    /// `_applySize`: a docked widget spans the code area.
     fn apply_size(&mut self, frame: EditorFrame) {
         let Some(layout) = self.floating.layout else { return };
         let range = self.floating.size.width_range(self.content.widths);
-        let width = self.set_width(layout.width, range);
+        let width = self.set_width(if self.floating.docked { frame.right - 2. * EDGE_MARGIN } else { layout.width }, range);
         let heights = self.content.heights(width);
         let growth_changed = self.floating.size.update_growth(heights);
-        let height = self.set_height(self.floating.size.height(heights, layout.height), heights);
-        if growth_changed {
+        let height = self.set_height(self.floating.size.height(heights, self.chosen_height(&layout)), heights);
+        // A docked widget grows down, moving the code below it down.
+        if growth_changed && !self.floating.docked {
             let code = self.code_span();
             self.floating.size.update_upward_shift(layout.offset_top, code, height, frame.view.top, frame.view.bottom - frame.view.top);
         }
@@ -442,7 +510,8 @@ impl Item<'_> {
     fn update_position(&mut self, frame: EditorFrame) {
         let Some(layout) = self.floating.layout else { return };
         let width = self.floating.width;
-        self.floating.left = clamp(layout.left, 0., (frame.right - width).max(0.));
+        let left = if self.floating.docked { EDGE_MARGIN } else { layout.left };
+        self.floating.left = clamp(left, 0., (frame.right - width).max(0.));
         self.floating.top = self.document_top(&layout, self.floating.height, frame);
     }
 
@@ -486,7 +555,8 @@ impl Item<'_> {
             }
         }
         let offset_top = (!placement.centered).then(|| placement.top - self.code_span().top);
-        Some(Layout { offset_top, left: placement.left, width: placement.width, height: chosen.height, is_chosen_by_user: false })
+        let docked_height = self.floating.layout.and_then(|layout| layout.docked_height);
+        Some(Layout { offset_top, left: placement.left, width: placement.width, height: chosen.height, docked_height, is_chosen_by_user: false })
     }
 
     /// `_placeBesideCode`: a new comment right after its code, level with it, when there is room; `None` too when
@@ -614,6 +684,29 @@ fn place_among_other_widgets(items: &mut [Item], index: usize, chosen: Option<La
     }
 }
 
+/// `FloatingWidgetDockZone.show` with `wanted`, else `hide`: the zone goes before the other zones after the code's last
+/// line. With `whole_lines` the height is rounded up to whole lines, so a continuous resize changes the space less
+/// often. Returns whether the editor's zones changed.
+fn show_dock_zone(editor: &mut OpenEditor, zone_id: &mut Option<u32>, wanted: Option<(Option<Position>, f32)>, whole_lines: bool, line_height: f32) -> bool {
+    let Some((anchor, height)) = wanted else {
+        let Some(id) = zone_id.take() else { return false };
+        editor.remove_view_zone(id);
+        return true;
+    };
+    let height = if whole_lines { (height / line_height).ceil() * line_height } else { height };
+    let after_line = |anchor: Option<Position>| anchor.map(|anchor| anchor.line);
+    if let Some(zone) = zone_id.and_then(|id| editor.view_zones.iter_mut().find(|zone| zone.id == id)) {
+        if after_line(zone.anchor) == after_line(anchor) && zone.height == height {
+            return false;
+        }
+        zone.anchor = anchor;
+        zone.height = height;
+        return true;
+    }
+    *zone_id = Some(editor.add_view_zone_first(anchor, height));
+    true
+}
+
 fn layout_key(resource: &str, (controller, thread, _): WidgetKey) -> String {
     format!("{resource}\n{controller}\n{thread}")
 }
@@ -661,8 +754,9 @@ impl Workbench {
         let viewport = host.viewport;
         let frame = host.frame();
         let resource = editor.document().uri()["path"].as_str().unwrap_or_default().to_owned();
-        // `_onContentSizeChanged` leaves a widget being resized alone.
+        // `_onContentSizeChanged` leaves a widget being resized alone, and a drag or resize finishes as it started.
         let resizing = self.comments.floating.gesture.as_ref().filter(|gesture| matches!(gesture.kind, GestureKind::Resize(_))).map(|gesture| gesture.key);
+        let gesture_key = self.comments.floating.gesture.as_ref().map(|gesture| gesture.key);
         let controllers = &self.comments.controllers;
         let layouts = &mut self.comments.floating.layouts;
         let chosen_size = self.comments.floating.chosen_size;
@@ -677,26 +771,57 @@ impl Workbench {
             items.push(Item { key: (controller, thread, model_id), floating, geometry: CodeGeometry { editor, host, range }, content });
         }
         items.sort_by(|a, b| a.code_span().top.total_cmp(&b.code_span().top));
-        for item in &mut items {
-            // Resizing the editor leaves a shown widget's size alone, unless the editor had no size when it showed.
+        let mut undocked = Vec::new();
+        for (index, item) in items.iter_mut().enumerate() {
+            // `_updateDocking`: the editor's width and font decide whether a shown widget is docked.
+            let dock = item.should_dock(frame);
+            if item.floating.layout.is_some() && item.floating.pending_placement.is_none() && dock != item.floating.docked && gesture_key != Some(item.key) {
+                item.set_docked(dock, chosen_size);
+                item.floating.size.capture_editor_size(frame.editor_size());
+                if !dock {
+                    undocked.push(index);
+                    continue;
+                }
+                item.floating.size.clear_upward_shift();
+            }
+            // Resizing the editor leaves a floating widget's size alone, unless the editor had no size when it showed;
+            // a docked widget is as wide as the editor.
             let editor_size = item.floating.size.editor_size();
             if editor_size.width <= 0. || editor_size.height <= 0. {
                 item.floating.size.capture_editor_size(frame.editor_size());
+            } else if item.floating.docked && editor_size.width != frame.editor_size().width {
+                item.floating.size.capture_editor_size(Size { width: frame.editor_size().width, height: editor_size.height });
             }
             if item.floating.layout.is_some() && resizing != Some(item.key) {
                 item.apply_size(frame);
             }
             item.update_position(frame);
         }
+        // Floating again, where the user put it or among the other widgets.
+        for index in undocked {
+            let chosen = items[index].floating.layout.filter(|layout| layout.is_chosen_by_user);
+            place_among_other_widgets(&mut items, index, chosen, frame, layouts, chosen_size, &resource, None);
+        }
         let mut reveal = None;
+        let mut room_scroll = None;
         for index in 0..items.len() {
             let Some(use_cache) = items[index].floating.pending_placement.take() else { continue };
             // `_show`: a widget the user moved or resized goes back there; the others are placed among the others.
             let cached = layouts.iter().find(|(key, _)| *key == layout_key(&resource, items[index].key)).map(|(_, layout)| *layout);
-            let chosen = if use_cache { items[index].floating.layout.or(cached).filter(|layout| layout.is_chosen_by_user) } else { None };
+            let shown_layout = items[index].floating.layout.or(cached);
+            let chosen = if use_cache { shown_layout.filter(|layout| layout.is_chosen_by_user) } else { None };
             items[index].floating.size.reset_growth();
             items[index].floating.size.capture_editor_size(frame.editor_size());
-            place_among_other_widgets(&mut items, index, chosen, frame, layouts, chosen_size, &resource, None);
+            // `_attach`: docked below its code in an editor too narrow to float in, keeping its floating placement.
+            let dock = items[index].should_dock(frame);
+            items[index].set_docked(dock, chosen_size);
+            if dock {
+                items[index].floating.layout = Some(shown_layout.unwrap_or(AUTOMATIC_DOCKED_LAYOUT));
+                items[index].apply_size(frame);
+                items[index].update_position(frame);
+            } else {
+                place_among_other_widgets(&mut items, index, chosen, frame, layouts, chosen_size, &resource, None);
+            }
             let Some(place_within_view) = items[index].floating.pending_reveal.take() else { continue };
             // `_revealInEditor`: with its code in view, a widget reaching below the view is placed again within it when
             // asked (a new comment) or in an editor as tall as its content, which doesn't scroll.
@@ -704,17 +829,43 @@ impl Workbench {
             let code = items[index].code_span();
             let code_in_view = code.top >= view.top && code.bottom <= view.bottom;
             let reaches_below = |item: &Item| item.floating.top + item.floating.height > view.bottom - EDGE_MARGIN;
-            if code_in_view && (place_within_view || host.room.is_some()) && !items[index].is_chosen_by_user() && reaches_below(&items[index]) {
+            if code_in_view && (place_within_view || host.room.is_some()) && !items[index].floating.docked && !items[index].is_chosen_by_user() && reaches_below(&items[index]) {
                 place_among_other_widgets(&mut items, index, None, frame, layouts, chosen_size, &resource, Some(view.bottom));
             }
             if code_in_view && host.room.is_some() {
+                // `FloatingWidgetRoom.scrollDownTo`: the list scrolls down to a docked widget below its code, never up.
+                let item = &items[index];
+                if item.floating.docked {
+                    let widget = Span { top: item.floating.top, bottom: item.floating.top + item.floating.height };
+                    room_scroll = reveal_scroll_top(code, widget, view.top, view.bottom - view.top).map(|top| top - view.top).filter(|delta| *delta > 0.);
+                }
                 continue;
             }
             let item = &items[index];
             reveal = reveal_scroll_top(code, Span { top: item.floating.top, bottom: item.floating.top + item.floating.height }, frame.scroll_top, viewport.height);
         }
-        let bottom = items.iter().filter(|item| item.floating.layout.is_some()).map(|item| item.floating.top + item.floating.height + EDGE_MARGIN).fold(0., f32::max);
+        // A docked widget is in the space below its code instead of the room.
+        let bottom = items.iter().filter(|item| item.floating.layout.is_some() && !item.floating.docked).map(|item| item.floating.top + item.floating.height + EDGE_MARGIN).fold(0., f32::max);
+        let zones: Vec<(WidgetKey, Option<(Option<Position>, f32)>)> = items.iter().map(|item| (item.key, item.wanted_dock_zone())).collect();
         drop(items);
+        // `FloatingWidgetDockZone.show` and `hide`; a resize changes the space a whole line at a time.
+        for (key, wanted) in zones {
+            let line_height = viewport.line_height;
+            let Some(floating) = self.comments.widgets.iter_mut().find(|widget| (widget.controller, widget.thread, widget.model_id) == key).and_then(|widget| match &mut widget.place {
+                Place::Floating(floating) => Some(floating),
+                Place::Zone(_) => None,
+            }) else {
+                continue;
+            };
+            let Some(editor) = self.editors.code_editor_mut(model_id) else { continue };
+            let whole_lines = resizing == Some(key);
+            self.comments.floating.dock_zones_changed |= show_dock_zone(editor, &mut floating.dock_zone, wanted, whole_lines, line_height);
+        }
+        if let Some(delta) = room_scroll {
+            if let Some(input) = self.active_multi_diff_mut() {
+                input.scroll_top += delta;
+            }
+        }
         if let Some(top) = reveal {
             // `_revealInEditor`; a diff's original side scrolls with the active editor.
             let viewport = self.pane_editor_viewport();
@@ -829,6 +980,14 @@ impl Workbench {
         }
     }
 
+    /// `_storeLayout`: the controller keeps the widget's layout for when its thread shows again.
+    fn store_floating_layout(&mut self, key: WidgetKey, layout: Option<Layout>) {
+        let Some(layout) = layout else { return };
+        let Some(editor) = self.editors.code_editors().find(|editor| editor.model_id == key.2) else { return };
+        let resource = editor.document().uri()["path"].as_str().unwrap_or_default().to_owned();
+        store_layout(&mut self.comments.floating.layouts, layout_key(&resource, key), layout);
+    }
+
     /// Where the widgets of editor `model_id` show: the active editor, a diff's original side or a multi diff file side.
     fn floating_host(&self, model_id: u32, window: &Window) -> Option<FloatingHost> {
         if let Some(active) = self.editors.pane_editor().filter(|active| active.model_id == model_id) {
@@ -849,14 +1008,30 @@ impl Workbench {
     /// `_onHeaderPointerDown`: dragging the title moves the widget; a double click puts it back (`_onHeaderDoubleClick`).
     fn start_floating_drag(&mut self, key: WidgetKey, event: &MouseDownEvent, cx: &mut Context<Self>) {
         let line_height = self.editors.viewport.line_height;
+        let docked = self.floating_widget_mut(key).is_some_and(|floating| floating.docked);
         if event.click_count == 2 {
-            // The initial placement and size come back, also for the widgets placed after this one.
-            self.comments.floating.chosen_size = ChosenSize::default();
+            // The initial placement and size come back, also for the widgets placed or docked after this one; docked,
+            // only the height below the code, and the floating placement and size stay.
+            let chosen_size = &mut self.comments.floating.chosen_size;
+            *chosen_size = if docked { ChosenSize { docked_height: None, ..*chosen_size } } else { ChosenSize { docked_height: chosen_size.docked_height, ..ChosenSize::default() } };
         }
         let Some(floating) = self.floating_widget_mut(key) else { return };
+        if event.click_count == 2 && docked {
+            floating.initial_docked_height = None;
+            floating.layout = Some(Layout { docked_height: None, ..floating.layout.unwrap_or(AUTOMATIC_DOCKED_LAYOUT) });
+            floating.size.reset_growth();
+            let layout = floating.layout;
+            self.store_floating_layout(key, layout);
+            cx.notify();
+            return;
+        }
         if event.click_count == 2 {
             floating.pending_placement = Some(false);
             cx.notify();
+            return;
+        }
+        // A docked widget stays below its code.
+        if docked {
             return;
         }
         let Some(layout) = floating.layout else { return };
@@ -926,11 +1101,14 @@ impl Workbench {
                 floating.width = width;
                 let heights = content.heights(width);
                 floating.size.update_growth(heights);
-                let mut requested_height = if vertical { session.height + if south { dy } else { -dy } } else { floating.size.height(heights, session.layout.height) };
+                let docked = floating.docked;
+                let session_chosen_height = if docked { session.layout.docked_height.or(floating.initial_docked_height) } else { session.layout.height };
+                let mut requested_height = if vertical { session.height + if south { dy } else { -dy } } else { floating.size.height(heights, session_chosen_height) };
                 if north {
                     // The top edge doesn't go above the document's start.
                     requested_height = requested_height.min(session.top + session.height);
-                } else if vertical {
+                } else if vertical && !docked {
+                    // A docked widget makes the space below its code taller instead.
                     requested_height = requested_height.min(scrollable_height - EDGE_MARGIN - session.top);
                 }
                 let height_range = floating.size.height_range(heights);
@@ -945,21 +1123,29 @@ impl Workbench {
                 }
                 let left = if west { session.left + session.width - width } else { session.left };
                 let height = if vertical { Some(floating.height) } else { session.layout.height };
-                floating.layout = Some(Layout { offset_top, left, width, height, is_chosen_by_user: true });
+                floating.layout = Some(match docked {
+                    // Below its code and as wide as the editor, keeping its docked height apart from its floating size.
+                    true => Layout { docked_height: if vertical { Some(floating.height) } else { session.layout.docked_height }, ..session.layout },
+                    false => Layout { offset_top, left, width, height, is_chosen_by_user: true, ..session.layout },
+                });
                 if done && vertical {
                     // The chosen height includes the reply as it is now.
                     floating.size.reset_growth();
                 }
                 if done {
-                    // The widgets placed after this one start out at the size the user chose, in the dimensions changed.
-                    chosen_size = Some((session.horizontal.then_some(width), session.vertical.then_some(floating.height)));
+                    // The widgets placed or docked after this one start out at the size the user chose, in the
+                    // dimensions changed.
+                    chosen_size = Some((docked, session.horizontal.then_some(width), session.vertical.then_some(floating.height)));
                 }
             }
         }
         let layout = floating.layout;
-        if let Some((width, height)) = chosen_size {
+        if let Some((docked, width, height)) = chosen_size {
             let last = &mut self.comments.floating.chosen_size;
-            *last = ChosenSize { width: width.or(last.width), height: height.or(last.height) };
+            *last = match docked {
+                true => ChosenSize { docked_height: height.or(last.docked_height), ..*last },
+                false => ChosenSize { width: width.or(last.width), height: height.or(last.height), ..*last },
+            };
         }
         if done {
             if let Some(layout) = layout {
@@ -997,8 +1183,19 @@ impl Workbench {
         let width = viewport.width - VERTICAL_SCROLLBAR_WIDTH - origin_x;
         let rows: Vec<Rect> = code_lines.iter().map(|line| Rect { top: line.top, left: line.left - OUTLINE_PADDING - origin_x, width: line.width + 2. * OUTLINE_PADDING, height: line.height }).collect();
         let outline = rows_outline(&rows, OUTLINE_CORNER_RADIUS);
-        let corner_inset = CORNER_RADIUS * (1. - std::f32::consts::FRAC_1_SQRT_2);
-        let anchor = Point { x: floating.left + corner_inset - origin_x, y: floating.top - host.scroll.top + corner_inset };
+        let top = floating.top - host.scroll.top;
+        let anchor = match floating.docked {
+            // On the top edge, straight below the start of the code's last line.
+            true => {
+                let last_left = code_lines.last().map_or(floating.left, |line| line.left);
+                let x = clamp(last_left + CORNER_RADIUS, floating.left + CORNER_RADIUS, floating.left + floating.width - CORNER_RADIUS);
+                Point { x: x - origin_x, y: top }
+            }
+            false => {
+                let corner_inset = CORNER_RADIUS * (1. - std::f32::consts::FRAC_1_SQRT_2);
+                Point { x: floating.left + corner_inset - origin_x, y: top + corner_inset }
+            }
+        };
         let line = connector_points(&rows, anchor);
         let active = self.theme.kind.is_high_contrast() || self.focus_in_floating_widget(widget, window);
         let color = self.comment_thread_state_color(thread);
@@ -1063,7 +1260,8 @@ impl Workbench {
             .flex_none()
             .rounded_t(px(CORNER_RADIUS - STROKE))
             .overflow_hidden()
-            .cursor(if dragging { CursorStyle::ClosedHand } else { CursorStyle::OpenHand })
+            // review.css: a docked widget's title bar isn't dragged.
+            .cursor(if floating.docked { CursorStyle::Arrow } else if dragging { CursorStyle::ClosedHand } else { CursorStyle::OpenHand })
             .on_mouse_down(MouseButton::Left, cx.listener(move |workbench, event: &MouseDownEvent, _, cx| workbench.start_floating_drag(key, event, cx)))
             // review.css 1.148.0: the title bar sits on the widget's background.
             .child(self.comment_thread_head(widget, thread, head_height, None, true, window, cx));
@@ -1137,6 +1335,10 @@ impl Workbench {
         ];
         let mut elements = Vec::new();
         for (index, (edges, [top, left, w, h], cursor)) in sashes.into_iter().enumerate() {
+            // A docked widget is as wide as the editor: only its height changes, from the south edge.
+            if floating.docked && edges != [false, false, true, false] {
+                continue;
+            }
             let sash = div()
                 .id(("comment-thread-floating-sash", index))
                 .debug_selector(move || format!("comment-thread-floating-sash-{index}"))

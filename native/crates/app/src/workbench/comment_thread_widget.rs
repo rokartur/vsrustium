@@ -95,7 +95,12 @@ impl Workbench {
                 Place::Floating(_) => None,
             };
             let (Some(index), true) = (want, zone_id.is_none() == floating) else {
-                if let Some(zone_id) = zone_id {
+                // A docked floating widget's zone goes with it.
+                let dock_zone = match &widget.place {
+                    Place::Floating(floating) => floating.dock_zone(),
+                    Place::Zone(_) => None,
+                };
+                if let Some(zone_id) = zone_id.or(dock_zone) {
                     editor.remove_view_zone(zone_id);
                 }
                 continue;

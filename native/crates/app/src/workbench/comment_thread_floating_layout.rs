@@ -24,6 +24,8 @@ const COVERABLE_LINES: usize = 2;
 const MAX_WIDTH_BESIDE_LINES: f32 = 640.;
 /// Portion of the editor height that a widget sizing itself to its content may take up.
 const AUTO_HEIGHT_RATIO: f32 = 0.6;
+/// How many columns of code a floating widget leaves in view beside it, at least; a narrower editor docks its widgets.
+const MIN_COLUMNS_BESIDE_WIDGET: f32 = 20.;
 
 /// numbers.ts `clamp`: `max` wins over `min`, where `f32::clamp` panics.
 pub(super) fn clamp(value: f32, min: f32, max: f32) -> f32 {
@@ -64,8 +66,10 @@ pub(super) struct Layout {
     /// Distance from the editor's left edge to the widget's left edge.
     pub left: f32,
     pub width: f32,
-    /// The height the user chose; None sizes the widget to its content.
+    /// The height the user chose while the widget floats; None sizes the widget to its content.
     pub height: Option<f32>,
+    /// The height the user chose while the widget is docked below its code, kept apart from the floating size.
+    pub docked_height: Option<f32>,
     /// The user moved or resized the widget: others are placed around it instead of keeping code order.
     pub is_chosen_by_user: bool,
 }
@@ -155,12 +159,28 @@ pub(super) fn centered_top(code_top: f32, code_bottom: f32, height: f32) -> f32 
     ((code_top + code_bottom - height) / 2.).max(0.)
 }
 
-/// `IFloatingWidgetChosenSize` without `dockedHeight` (the port has no docked widgets): the size the user last resized a
-/// floating widget to, in each dimension the user resized one in; the widgets placed after that start out at it.
+/// `IFloatingWidgetChosenSize`: the size the user last resized a floating widget to, in each dimension the user resized
+/// one in, and the height of a docked one; the widgets placed or docked after that start out at it.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) struct ChosenSize {
     pub width: Option<f32>,
     pub height: Option<f32>,
+    pub docked_height: Option<f32>,
+}
+
+/// `shouldDockFloatingWidgets`: the code area is too narrow for a widget at the narrowest default width to leave
+/// `MIN_COLUMNS_BESIDE_WIDGET` columns of code in view beside it, so the widgets dock below their code.
+pub(super) fn should_dock_floating_widgets(code_area_width: f32, character_width: f32) -> bool {
+    code_area_width < MIN_COLUMNS_BESIDE_WIDGET * character_width + CODE_GAP + DEFAULT_MIN_WIDTH + EDGE_MARGIN
+}
+
+/// `getViewZoneOffset`: the 1-based line zone `id` is after and how far below that line's end it starts, below the
+/// zones before it after the same line. `zones` are (id, after line, height) in their order.
+pub(super) fn view_zone_offset(zones: &[(u32, usize, f32)], id: u32) -> Option<(usize, f32)> {
+    let index = zones.iter().position(|zone| zone.0 == id)?;
+    let after_line = zones[index].1;
+    let offset = zones[..index].iter().rev().take_while(|zone| zone.1 == after_line).map(|zone| zone.2).sum();
+    Some((after_line, offset))
 }
 
 /// `getDefaultFloatingWidgetWidth`: the width a widget starts with in an editor whose code area is this wide: the

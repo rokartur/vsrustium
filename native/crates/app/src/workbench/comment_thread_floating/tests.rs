@@ -238,3 +238,115 @@ fn a_multi_diff_file_makes_room_for_its_floating_thread(cx: &mut TestAppContext)
     assert_eq!(room(cx), (0., 0.));
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// The widget of a thread on line 20, expanded with one comment.
+fn show_thread_on_line_20(workbench: &gpui::Entity<Workbench>, resource: &Value, cx: &mut VisualTestContext) {
+    let request = |method: &str, args: Vec<Value>, cx: &mut VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.handle_comments_request(method, &args, window, cx)));
+    };
+    set_style(workbench, "floating", cx);
+    request("$registerCommentController", vec![json!(1), json!("review"), json!("Review"), json!("test.ext")], cx);
+    let range = json!({ "startLineNumber": 20, "startColumn": 1, "endLineNumber": 20, "endColumn": 8 });
+    request("$createCommentThread", vec![json!(1), json!(7), json!("t"), resource.clone(), range, json!([]), json!({ "value": "test.ext" }), json!(false)], cx);
+    let comment = json!({ "uniqueIdInThread": 1, "body": "Looks good", "userName": "Ann" });
+    request("$updateCommentThread", vec![json!(1), json!(7), json!("t"), resource.clone(), json!({ "comments": [comment], "collapseState": 1 })], cx);
+    cx.run_until_parked();
+}
+
+fn docked(workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext) -> (bool, Option<u32>) {
+    workbench.read_with(cx, |workbench, _| {
+        workbench.comments.widgets.iter().find_map(|widget| match &widget.place {
+            Place::Floating(floating) => Some((floating.docked, floating.dock_zone)),
+            Place::Zone(_) => None,
+        })
+    }).expect("a floating widget")
+}
+
+/// In an editor too narrow to leave 20 columns of code beside a widget, the widget docks right below its code, in a
+/// view zone that moves the lines below it down, as wide as the code area; only its height changes, kept apart from
+/// its floating size, and it floats again once the editor is wide enough (#349490).
+#[gpui::test]
+fn a_floating_thread_docks_below_its_code_in_a_narrow_editor(cx: &mut TestAppContext) {
+    let text: String = (1..=60).map(|line| format!("line {line}\n")).collect();
+    let (workbench, cx, _, dir) = open(cx, "comment-thread-floating-docked", &text);
+    cx.simulate_resize(gpui::size(px(800.), px(800.)));
+    show_thread_on_line_20(&workbench, &exthost::scan::file_uri(&dir.join("a.txt")), cx);
+
+    let (is_docked, zone) = docked(&workbench, cx);
+    let (layout, top, width, height) = floating(&workbench, cx).unwrap();
+    let (viewport, zone_height, line_21_top) = workbench.read_with(cx, |workbench, _| {
+        let editor = workbench.editors.active().unwrap();
+        let viewport = workbench.pane_editor_viewport();
+        (viewport, editor.view_zone(zone.unwrap()).unwrap().height, editor.line_top(20, viewport))
+    });
+    let line_height = viewport.line_height;
+    assert!(is_docked && zone.is_some());
+    assert!(!layout.unwrap().is_chosen_by_user);
+    assert_eq!(top, 20. * line_height + EDGE_MARGIN);
+    assert_eq!(width, viewport.width - VERTICAL_SCROLLBAR_WIDTH - 2. * EDGE_MARGIN);
+    assert_eq!(zone_height, height.ceil() + 2. * EDGE_MARGIN);
+    assert_eq!(line_21_top, 20. * line_height + zone_height);
+
+    // The south edge resizes the space too, a whole line at a time while the edge is dragged.
+    assert!(cx.debug_bounds("comment-thread-floating-sash-3").is_none(), "only the south sash");
+    let south = cx.debug_bounds("comment-thread-floating-sash-2").expect("the south sash is drawn").center();
+    cx.simulate_mouse_down(south, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(south - point(px(0.), px(10.)), MouseButton::Left, Modifiers::default());
+    cx.run_until_parked();
+    let dragged_zone = workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().view_zone(zone.unwrap()).unwrap().height);
+    assert_eq!(dragged_zone % line_height, 0., "{dragged_zone}");
+    cx.simulate_mouse_up(south - point(px(0.), px(10.)), MouseButton::Left, Modifiers::default());
+    cx.run_until_parked();
+    let (resized, _, _, resized_height) = floating(&workbench, cx).unwrap();
+    let resized = resized.unwrap();
+    assert_eq!((resized.docked_height, resized.height, resized.is_chosen_by_user), (Some(height - 10.), None, false));
+    assert_eq!(resized_height, height - 10.);
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.comments.floating.chosen_size), ChosenSize { docked_height: Some(height - 10.), ..ChosenSize::default() });
+
+    cx.simulate_resize(gpui::size(px(1400.), px(800.)));
+    cx.run_until_parked();
+    let (is_docked, zone) = docked(&workbench, cx);
+    let zones = workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().view_zones.len());
+    let (layout, top, _, floating_height) = floating(&workbench, cx).unwrap();
+    assert_eq!((is_docked, zone, zones), (false, None, 0));
+    assert_eq!(layout.unwrap().docked_height, Some(height - 10.));
+    assert_eq!(top, centered_top(19. * line_height, 20. * line_height, floating_height));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// FloatingWidgetDockZone: the space goes right below the code, before the other zones after it and after the zones of
+/// the widgets docked there before; while resizing it changes a whole line at a time.
+#[gpui::test]
+fn a_dock_zone_goes_below_the_code_before_the_other_zones_there(cx: &mut TestAppContext) {
+    let (workbench, cx, _, dir) = open(cx, "comment-thread-floating-dock-zone", "one\ntwo\nthree\nfour\n");
+    workbench.update(cx, |workbench, _| {
+        let viewport = workbench.editors.viewport;
+        let l = viewport.line_height;
+        let editor = workbench.editors.active_mut().unwrap();
+        let after_two = Some(Position::new(1, 0));
+        editor.add_view_zone(after_two, 30.);
+        let mut zone = None;
+        let mut states = Vec::new();
+        for wanted in [Some((after_two, 50.)), Some((after_two, 80.)), None] {
+            show_dock_zone(editor, &mut zone, wanted, false, l);
+            states.push((zone.and_then(|id| editor.view_zone_top(id, viewport)), editor.line_top(2, viewport)));
+        }
+        assert_eq!(states, [(Some(2. * l), 2. * l + 80.), (Some(2. * l), 2. * l + 110.), (None, 2. * l + 30.)]);
+
+        let (mut first, mut second) = (None, None);
+        show_dock_zone(editor, &mut first, Some((after_two, 50.)), false, l);
+        show_dock_zone(editor, &mut second, Some((after_two, 60.)), false, l);
+        assert_eq!((editor.view_zone_top(first.unwrap(), viewport), editor.view_zone_top(second.unwrap(), viewport)), (Some(2. * l), Some(2. * l + 50.)));
+        show_dock_zone(editor, &mut first, None, false, l);
+        show_dock_zone(editor, &mut second, None, false, l);
+
+        let mut zone = None;
+        let mut changes = Vec::new();
+        for (height, whole_lines) in [(2.5 * l, true), (2.75 * l, true), (3.05 * l, true), (2.75 * l, false)] {
+            changes.push(show_dock_zone(editor, &mut zone, Some((after_two, height)), whole_lines, l));
+        }
+        assert_eq!(changes, [true, false, true, true]);
+        assert_eq!(editor.view_zone(zone.unwrap()).unwrap().height, 2.75 * l);
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}
