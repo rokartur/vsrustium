@@ -480,3 +480,51 @@ fn the_count_badge_all_sums_every_repository(cx: &mut TestAppContext) {
     });
     workbench.read_with(cx, |workbench, _| assert_eq!(workbench.scm_badge(), 5));
 }
+
+/// scmViewPane.ts `revealActiveEditorResource` (`scm.autoReveal`): the active editor's resource is selected, from the
+/// last group that lists it; a staged change's diff matches its `multiDiffEditorModifiedUri` (#349972) and an editor
+/// change expands the collapsed group; the view shown again keeps a collapsed group collapsed (#351225).
+#[gpui::test]
+fn the_active_editor_reveals_its_scm_resource(cx: &mut TestAppContext) {
+    let (workbench, _receiver, cx) = workbench_in("scm-auto-reveal", cx);
+    let root = std::env::temp_dir().join(format!("rscode-scm-auto-reveal-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    for name in ["a.txt", "b.txt", "staged.txt"] {
+        std::fs::write(root.join(name), name).unwrap();
+    }
+    let uri = |name: &str| json!({ "scheme": "file", "path": root.join(name).to_string_lossy() });
+    let raw = |handle: u64, name: &str, modified: Value| json!([handle, uri(name), [null, null], "Modified", false, false, "", null, null, modified]);
+    let request = |cx: &mut VisualTestContext, method: &str, args: Vec<Value>| workbench.update_in(cx, |workbench, window, cx| drop(workbench.handle_scm_request(method, &args, window, cx)));
+    request(cx, "$registerSourceControl", register(0, &root.to_string_lossy()));
+    let groups = json!([[1, "index", "Staged Changes", {}, false], [2, "workingTree", "Changes", {}, false]]);
+    request(cx, "$registerGroups", vec![json!(0), groups, json!([[1, [[0, 0, [raw(1, "a.txt", uri("staged.txt"))]]]], [2, [[0, 0, [raw(2, "b.txt", Value::Null), raw(3, "a.txt", Value::Null)]]]]])]);
+    let draw = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        cx.update(|window, cx| drop(window.draw(cx)));
+    };
+    let run = |cx: &mut VisualTestContext, id: &str, args: Vec<Value>| workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command(id, args, window, cx)));
+    let state = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| (workbench.scm.selected, workbench.scm.collapsed.contains(&(0, 1))));
+    run(cx, "workbench.view.scm", Vec::new());
+    draw(cx);
+
+    workbench.update_in(cx, |workbench, window, cx| workbench.open_file(root.join("a.txt"), true, window, cx));
+    draw(cx);
+    assert_eq!(state(cx), (Some((0, 2, Some(3))), false), "the last group that lists the file");
+
+    workbench.update(cx, |workbench, _| _ = workbench.scm.collapsed.insert((0, 1)));
+    run(cx, "_workbench.diff", vec![uri("a.txt"), uri("staged.txt"), json!("a.txt (Index)")]);
+    draw(cx);
+    assert_eq!(state(cx), (Some((0, 1, Some(1))), false), "the staged diff's resource, its group expanded");
+
+    workbench.update(cx, |workbench, _| {
+        workbench.scm.collapsed.insert((0, 1));
+        workbench.scm.selected = None;
+    });
+    run(cx, "workbench.view.explorer", Vec::new());
+    draw(cx);
+    run(cx, "workbench.view.scm", Vec::new());
+    draw(cx);
+    assert_eq!(state(cx), (None, true), "shown again, the collapsed group stays collapsed");
+    std::fs::remove_dir_all(root).unwrap();
+}

@@ -10,6 +10,7 @@ use super::Selection;
 /// `editor.lineHeight` for `editor.fontSize` 12 at zoom level 0 (`GOLDEN_LINE_HEIGHT_RATIO` 1.5 on macOS).
 pub const LINE_HEIGHT: f32 = 18.;
 /// `editor.scrollbar.verticalScrollbarSize` and `horizontalScrollbarSize`.
+// shortcut: the default 14 for every editor, the settings unread; read them when an editor option change relays out.
 pub const VERTICAL_SCROLLBAR_WIDTH: f32 = 14.;
 pub const HORIZONTAL_SCROLLBAR_HEIGHT: f32 = 12.;
 /// `editor.scrollBeyondLastColumn`, in typical halfwidth characters.

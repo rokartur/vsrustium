@@ -680,6 +680,7 @@ impl Render for Workbench {
         self.update_multi_diff_symbols(cx);
         self.update_quick_diff(cx);
         self.follow_active_editor_repository();
+        self.auto_reveal_scm_resource();
         self.update_timeline(cx);
         self.update_scm_graph(cx);
         self.update_extension_editor_webviews(window, cx);

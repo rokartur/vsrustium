@@ -99,6 +99,12 @@ pub struct ScmView {
     did_select_repository: bool,
     pub(super) repositories: super::scm_repositories_view::RepositoriesView,
     pub(super) input_histories: super::scm_actions::InputHistories,
+    /// `scm.autoReveal`: whether the Changes view showed in the last frame, the active editor's resource and the shown
+    /// repositories it last revealed for, and a selected row to scroll into view on the next draw.
+    changes_shown: bool,
+    revealed_editor: Option<(String, std::path::PathBuf)>,
+    revealed_repositories: Vec<u64>,
+    reveal_selected: std::cell::Cell<bool>,
 }
 
 impl ScmView {
@@ -126,6 +132,10 @@ impl ScmView {
             did_select_repository: false,
             repositories: super::scm_repositories_view::RepositoriesView::new(cx),
             input_histories: Default::default(),
+            changes_shown: false,
+            revealed_editor: None,
+            revealed_repositories: Vec::new(),
+            reveal_selected: std::cell::Cell::new(false),
         }
     }
 }
@@ -506,6 +516,90 @@ impl Workbench {
         }
     }
 
+    /// scmViewPane.ts `revealActiveEditorResource` with `scm.autoReveal`, run each frame while the Changes view
+    /// shows: a new active editor reveals its resource expanding its collapsed ancestors; the view shown again or a
+    /// change of the shown repositories reveals it only where no collapsed ancestor hides it (#351225).
+    pub(in crate::workbench) fn auto_reveal_scm_resource(&mut self) {
+        let shown = self.is_view_visible(SCM_CHANGES_VIEW);
+        let was_shown = std::mem::replace(&mut self.scm.changes_shown, shown);
+        if !shown {
+            return;
+        }
+        let editor = self.active_editor_scm_resource();
+        let editor_changed = editor != self.scm.revealed_editor;
+        let repositories_changed = self.scm.visible != self.scm.revealed_repositories;
+        if was_shown && !editor_changed && !repositories_changed {
+            return;
+        }
+        self.scm.revealed_editor = editor.clone();
+        self.scm.revealed_repositories = self.scm.visible.clone();
+        let Some(editor) = editor else { return };
+        if self.setting("scm.autoReveal") == json!(false) {
+            return;
+        }
+        self.reveal_scm_resource(&editor, was_shown && editor_changed);
+    }
+
+    /// `EditorResourceAccessor.getOriginalUri(activeEditor, { supportSideBySide: PRIMARY })`: a diff's modified side; a
+    /// multi diff editor has none.
+    fn active_editor_scm_resource(&self) -> Option<(String, std::path::PathBuf)> {
+        if self.editors.active_multi_diff().is_some() {
+            return None;
+        }
+        if let Some(diff) = self.editors.active_diff() {
+            return Some((diff.modified.scheme.clone(), diff.modified.path.clone()));
+        }
+        let document = self.editors.pane_editor()?.document();
+        Some((document.scheme.clone(), document.path.clone()))
+    }
+
+    /// `revealResource`: the last group of a shown repository that lists the resource, by its source or, as a staged
+    /// change's diff, its `multiDiffEditorModifiedUri` (#349972), gets it selected and scrolled into view;
+    /// `expand_collapsed` expands the collapsed repository, group and folders above it, else such a resource is skipped.
+    fn reveal_scm_resource(&mut self, uri: &(String, std::path::PathBuf), expand_collapsed: bool) {
+        let matches = |resource: &Resource| {
+            let is_uri = |value: &Value| uri_parts(value).is_ok_and(|(scheme, path)| scheme == uri.0 && path == uri.1);
+            is_uri(&resource.uri) || resource.multi_diff_modified.as_ref().is_some_and(is_uri)
+        };
+        if let Some((provider, group, Some(resource))) = self.scm.selected
+            && self.scm.model.provider(provider).and_then(|provider| provider.groups.iter().find(|other| other.handle == group)).and_then(|group| group.resources.iter().find(|other| other.handle == resource)).is_some_and(matches)
+        {
+            return;
+        }
+        let providers = self.visible_scm_providers();
+        let show_repositories = providers.len() > 1 || self.setting("scm.alwaysShowRepositories") == json!(true);
+        let tree = self.scm_tree_mode();
+        let mut found = None;
+        'providers: for provider in providers {
+            for group in provider.groups.iter().rev() {
+                let Some(resource) = group.resources.iter().find(|resource| matches(resource)) else { continue };
+                let root = std::path::PathBuf::from(provider.root_uri["path"].as_str().unwrap_or_default());
+                let path = std::path::PathBuf::from(resource.uri["path"].as_str().unwrap_or_default());
+                let relative = path.strip_prefix(&root).unwrap_or(&path);
+                let folders: Vec<_> = match tree {
+                    true => self.scm.collapsed_folders.iter().filter(|(p, g, folder)| (*p, *g) == (provider.handle, group.handle) && relative != folder.as_path() && relative.starts_with(folder)).cloned().collect(),
+                    false => Vec::new(),
+                };
+                let hidden = (show_repositories && self.scm.collapsed_repositories.contains(&provider.handle)) || self.scm.collapsed.contains(&(provider.handle, group.handle)) || !folders.is_empty();
+                if hidden && !expand_collapsed {
+                    continue;
+                }
+                found = Some(((provider.handle, group.handle, resource.handle), folders));
+                break 'providers;
+            }
+        }
+        let Some(((provider, group, resource), folders)) = found else { return };
+        if show_repositories {
+            self.scm.collapsed_repositories.remove(&provider);
+        }
+        self.scm.collapsed.remove(&(provider, group));
+        for folder in folders {
+            self.scm.collapsed_folders.remove(&folder);
+        }
+        self.scm.selected = Some((provider, group, Some(resource)));
+        self.scm.reveal_selected.set(true);
+    }
+
     /// `scmService.getRepository`: the deepest repository root holding the resource.
     fn scm_repository_of(&self, scheme: &str, path: &std::path::Path) -> Option<&Provider> {
         self.scm
@@ -716,6 +810,11 @@ impl Workbench {
                 }
                 let depths = rows.iter().map(|row| row.depth).collect();
                 let active: Vec<usize> = rows.iter().enumerate().filter(|(_, row)| row.selected).map(|(index, _)| index).collect();
+                if self.scm.reveal_selected.take()
+                    && let Some(index) = active.first()
+                {
+                    self.scrollable_handle("scm-list").scroll_to_item(*index);
+                }
                 let group = gpui::SharedString::from("scm-list");
                 let guides = self.tree_guides_in_group(group.clone(), depths, &active);
                 let inset = self.pane_row_inset();

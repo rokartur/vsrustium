@@ -213,7 +213,7 @@ impl Workbench {
         self.list_scrolls.handles.borrow().contains_key(id)
     }
 
-    fn scrollable_handle(&self, id: &'static str) -> ScrollHandle {
+    pub(super) fn scrollable_handle(&self, id: &'static str) -> ScrollHandle {
         self.list_scrolls.handles.borrow_mut().entry(id).or_default().clone()
     }
 
