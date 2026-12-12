@@ -535,7 +535,7 @@ impl Workbench {
     /// active one, else the editor window's.
     pub(super) fn window_overlays(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let quick_input = self.quick_input_widget(window, cx);
-        let context_menu = self.context_menu_widget(cx);
+        let context_menu = self.context_menu_widget(window, cx);
         let dialog = self.custom_dialog_widget(window, cx);
         let action_widget = self.action_widget(window, cx);
         let hover = self.hover_widget(window, cx);

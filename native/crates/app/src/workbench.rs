@@ -23,6 +23,7 @@ pub(crate) mod auxiliary_windows;
 mod history_actions;
 mod configuration_resolver;
 mod context_menu;
+mod appearance_customization;
 pub mod custom_editors;
 mod call_stack_menu;
 mod variable_menu;
@@ -594,6 +595,8 @@ pub struct Workbench {
     pub(crate) workspace_storage: Arc<Mutex<Storage>>,
     pub(crate) user_data_profiles: user_data_profile::UserDataProfiles,
     icon_select: icon_select_box::IconSelect,
+    /// The terminal Appearance item or panel the context menu shows.
+    appearance: Option<appearance_customization::Appearance>,
     part_grid: part_grid::PartGrid,
     part_views: HashMap<part_view::CachedPart, gpui::Entity<part_view::PartView>>,
     zen_mode: zen_mode::ZenMode,
@@ -737,7 +740,7 @@ impl Render for Workbench {
         let overlays_here = self.auxiliary_windows.active().is_none();
         let quick_input = if overlays_here { self.quick_input_widget(window, cx) } else { None };
         let notifications = self.notifications_widget(viewport, window, cx);
-        let context_menu = if overlays_here { self.context_menu_widget(cx) } else { None };
+        let context_menu = if overlays_here { self.context_menu_widget(window, cx) } else { None };
         let action_widget = if overlays_here { self.action_widget(window, cx) } else { None };
         let hover = if overlays_here { self.hover_widget(window, cx) } else { None };
         let dialog = if overlays_here { self.custom_dialog_widget(window, cx) } else { None };
@@ -986,6 +989,7 @@ impl Workbench {
             workspace_storage: Arc::new(Mutex::new(Storage::in_memory())),
             user_data_profiles: Default::default(),
             icon_select: Default::default(),
+            appearance: None,
             part_grid: part_grid::PartGrid::default(),
             part_views: HashMap::new(),
             zen_mode: Default::default(),

@@ -413,15 +413,20 @@ impl Workbench {
             }
             Outcome::done()
         });
+        // terminalActions.ts `registerTerminalAppearanceActions`: with the appearance items, the panel on its own.
         self.commands.register("workbench.action.terminal.changeColor", |workbench, _, window, cx| {
-            if let Some(id) = workbench.terminal_view.active_instance_id() {
-                workbench.show_terminal_color_picker(id, window, cx);
+            match workbench.terminal_view.active_instance_id() {
+                Some(id) if workbench.appearance_customization_enabled() => workbench.show_terminal_appearance(id, super::appearance_customization::Row::Color, window, cx),
+                Some(id) => workbench.show_terminal_color_picker(id, window, cx),
+                None => {}
             }
             Outcome::done()
         });
         self.commands.register("workbench.action.terminal.changeIcon", |workbench, _, window, cx| {
-            if let Some(id) = workbench.terminal_view.active_instance_id() {
-                workbench.show_terminal_icon_picker(id, window, cx);
+            match workbench.terminal_view.active_instance_id() {
+                Some(id) if workbench.appearance_customization_enabled() => workbench.show_terminal_appearance(id, super::appearance_customization::Row::Icon, window, cx),
+                Some(id) => workbench.show_terminal_icon_picker(id, window, cx),
+                None => {}
             }
             Outcome::done()
         });
@@ -1900,14 +1905,19 @@ impl Workbench {
         self.show_context_menu(menu, &context, anchor, Vec::new(), window, cx);
     }
 
-    /// terminalTabbedView.ts `_onContextMenu`: the right-clicked row is selected, then the TerminalTabContext menu opens.
-    fn terminal_tab_right_click(&mut self, id: u32, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+    /// terminalTabbedView.ts `_onContextMenu`: the right-clicked row is selected, then the TerminalTabContext menu opens,
+    /// with the Appearance item when `workbench.appearanceCustomization.enabled` is on.
+    pub(super) fn terminal_tab_right_click(&mut self, id: u32, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         cx.stop_propagation();
         self.terminal_view.set_active(id);
         self.sync_terminals_to_host();
         let context = self.key_context(window);
         let anchor = Bounds { origin: position, size: Size::default() };
-        self.show_context_menu(MenuId::TerminalTabContext, &context, anchor, Vec::new(), window, cx);
+        let mut actions = crate::menus::menu_actions(&self.menus, MenuId::TerminalTabContext, &context);
+        if self.appearance_customization_enabled() {
+            actions = self.open_terminal_appearance_menu(id, actions);
+        }
+        self.show_context_menu_actions(actions, &context, anchor, Vec::new(), window, cx);
     }
 
     fn terminal_mouse_down(&mut self, id: u32, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
