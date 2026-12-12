@@ -4,6 +4,7 @@
 //! Change Icon) shows every codicon in a quick widget, with the focused icon's name and a reset button.
 
 use std::cell::Cell;
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::LazyLock;
 
@@ -28,6 +29,9 @@ pub const ICONS: [&str; 83] = [
 /// iconPicker.ts `pickIcons`' icons: the codicons but `blank`, one id per font character, from
 /// port/tools/gen-icon-registry.ts.
 static PICKER_ICONS: LazyLock<Vec<String>> = LazyLock::new(|| serde_json::from_str(include_str!("../icon_picker.json")).expect("icon_picker.json is a list of ids"));
+
+/// codiconsMetadata.ts' search terms by codicon id, from port/tools/gen-icon-registry.ts.
+static SEARCH_TERMS: LazyLock<HashMap<String, Vec<String>>> = LazyLock::new(|| serde_json::from_str(include_str!("../icon_search_terms.json")).expect("icon_search_terms.json maps ids to terms"));
 
 /// userDataProfileIcons.ts `DEFAULT_ICON` (`settings-view-bar-icon`, drawn as the settings gear).
 pub const DEFAULT_ICON: &str = "settings-view-bar-icon";
@@ -98,12 +102,16 @@ impl IconSelectBox {
         IconSelectBox { target, search: InputBox::new(String::new()), search_view: InputView::default(), rendered: icons.clone(), icons, focused: Some(0), grid_focused: false, scroll: ScrollHandle::new() }
     }
 
-    /// `onDidChange` of the input: the icons whose id contains the value (`matchesContiguous`); the focused icon
-    /// stays focused when it still shows, else the first one is.
+    /// `onDidChange` of the input: the icons whose id or one of whose codicon search terms (`getIconSearchTerms`,
+    /// 1.150.0) contains the value (`matchesContiguous`); the focused icon stays focused when it still shows, else
+    /// the first one is.
     pub fn filter(&mut self) {
         let previous = self.focused.and_then(|index| self.rendered.get(index).copied());
         let query = self.search.value.to_lowercase();
-        self.rendered = self.icons.iter().copied().filter(|icon| icon.contains(&query)).collect();
+        // The first id with terms along the registry's defaults, as upstream walks them to a font character.
+        let terms = |icon: &str| crate::codicons::icon_ids(icon).into_iter().find_map(|id| SEARCH_TERMS.get(id));
+        let matches_term = |icon: &str| terms(icon).is_some_and(|terms| terms.iter().any(|term| term.to_lowercase().contains(&query)));
+        self.rendered = self.icons.iter().copied().filter(|icon| icon.contains(&query) || matches_term(icon)).collect();
         let index = previous.and_then(|icon| self.rendered.iter().position(|rendered| *rendered == icon)).unwrap_or(0);
         self.focus_icon(index as isize);
     }
