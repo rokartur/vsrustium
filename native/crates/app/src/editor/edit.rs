@@ -1089,7 +1089,9 @@ impl OpenEditor {
         if replaces.is_empty() {
             return None;
         }
-        replaces.sort_by_key(|replace| Reverse(replace.start));
+        // pieceTreeTextBuffer.ts `_sortOpsAscending` by end, applied last first: of an insert and a delete at one
+        // start, the delete goes first and the inserted text stays.
+        replaces.sort_by_key(|replace| Reverse((replace.start, replace.end)));
         let was_dirty = self.is_dirty();
         let selections_before = self.selections.clone();
         let mut edits = Vec::new();
