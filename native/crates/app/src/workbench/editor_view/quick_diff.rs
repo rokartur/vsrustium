@@ -609,7 +609,7 @@ impl Workbench {
                 ChangeKind::Delete => {
                     tooltip = "Removed lines";
                     let color = self.color(if primary { "editorGutter.deletedBackground" } else { "editorGutter.deletedSecondaryBackground" });
-                    div().absolute().left_0().top(px(metrics.line_height - 4.)).child(deleted_triangle(color))
+                    div().absolute().left_0().top(px(deleted_glyph_top(&change, metrics.line_height))).child(deleted_triangle(color))
                 }
                 kind => {
                     let added = kind == ChangeKind::Add;
@@ -688,6 +688,12 @@ impl Workbench {
     }
 }
 
+/// `.dirty-diff-deleted:after` sits on the line's bottom edge; `.top`, for lines deleted at the start of the file,
+/// on the top edge of line 1.
+fn deleted_glyph_top(change: &QuickDiffChange, line_height: f32) -> f32 {
+    if change.start == 0 { -4. } else { line_height - 4. }
+}
+
 /// `.dirty-diff-deleted:after`: 4px transparent top and bottom borders around a 4px left border, drawn as the
 /// right-pointing triangle they make, one 1px column per step.
 fn deleted_triangle(color: Rgba) -> Div {
@@ -742,6 +748,14 @@ mod tests {
                 change(ChangeKind::Delete, (5, 0), (5, 5), 0, (6, 6)),
             ]
         );
+    }
+
+    /// quickDiffDecorator.ts (#349832): lines deleted at the start of the file show at the top of line 1.
+    #[test]
+    fn a_deleted_first_line_shows_at_the_top_of_line_one() {
+        let changes = line_changes(&diff::compute_diff(&lines("x\na\nb\nc"), &lines("a\nb"), OPTIONS), 0);
+        let tops: Vec<f32> = changes.iter().map(|change| deleted_glyph_top(change, 20.)).collect();
+        assert_eq!(tops, [-4., 16.]);
     }
 
     #[test]

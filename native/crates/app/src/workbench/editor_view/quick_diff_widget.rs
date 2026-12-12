@@ -272,7 +272,8 @@ impl Workbench {
         deleted_zones
     }
 
-    /// `revealChange`: the embedded editor centers the lines around the change, in a peek `height` high.
+    /// `revealChange`: the embedded editor centers the lines around the change, in a peek `height` high, and puts its
+    /// cursor on the change's first line so that focusing it keeps the change in view.
     fn reveal_quick_diff_change(&mut self, change: &QuickDiffChange, height: f32) {
         let Some(embedded) = self.editors.peek_editor(PeekOwner::QuickDiff).map(|editor| editor.model_id) else { return };
         let body_height = height - 2. * ARROW_HEIGHT - 2. * FRAME_WIDTH - self.peek_head_height() - 1.;
@@ -287,6 +288,7 @@ impl Workbench {
         };
         let line = |line: usize| Position::new(line.clamp(1, last) - 1, 0);
         peek.editor.reveal_range(line(start), line(end), VerticalReveal::Center, viewport);
+        peek.editor.set_selections(vec![Selection::caret(line(change.start))]);
     }
 
     /// The embedded diff editor recomputes its diff after an edit that leaves the quick diff's changes as they were.
@@ -754,7 +756,13 @@ mod tests {
             embedded.model_id
         });
         run("toggleQuickDiffWidgetFocus", cx);
-        assert_eq!(workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().model_id), embedded);
+        // #351216: the embedded editor's cursor waits on the change.
+        let focused = workbench.read_with(cx, |workbench, _| {
+            let editor = workbench.editors.active().unwrap();
+            (editor.model_id, editor.selection().head)
+        });
+        assert_eq!(focused, (embedded, Position::new(1, 0)));
+        run("cursorTop", cx);
         workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("type", vec![json!({ "text": "x" })], window, cx)));
         cx.run_until_parked();
         workbench.read_with(cx, |workbench, _| {
