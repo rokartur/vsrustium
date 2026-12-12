@@ -72,7 +72,7 @@ impl Workbench {
                 .id(command)
                 .relative()
                 .h(px(32.))
-                .when(active, |tab| tab.child(self.connected_pane_tab_fill(index == 0, footer, "sideBar.background")))
+                .when(active, |tab| tab.child(self.connected_pane_tab_fill(index == 0, footer, super::layout::Part::SideBar)))
                 .when(!active, |tab| tab.child(self.inactive_pane_tab_hover(&hover_group, true)))
                 .child(self.compact_activity_icon(command, color, hover_color).h(px(32.)));
             let tab = self.action_bar_item(COMPACT_ACTIVITY_BAR, command, tab, cx);
@@ -86,7 +86,7 @@ impl Workbench {
                 }))
         }).collect();
         // connectedPaneTabs.css: the strip's line under a header, over a footer; tabs.css `gap: 0` wins over padding.css's 2px.
-        let line = div().absolute().left_0().right_0().h(px(1.)).bg(self.connected_pane_tab_border());
+        let line = div().absolute().left_0().right_0().h(px(1.)).bg(self.connected_pane_tab_border(super::layout::Part::SideBar));
         let line = if footer { line.top_0() } else { line.bottom_0() };
         let strip = div().relative().h(px(32.)).flex_none().flex().bg(self.tab_strip_background()).child(line);
         let bar = self.action_bar(COMPACT_ACTIVITY_BAR, false, strip, cx).children(tabs);

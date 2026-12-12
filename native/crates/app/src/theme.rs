@@ -312,6 +312,17 @@ impl Theme {
         ["tab.border", "editorGroupHeader.tabsBorder"].into_iter().find(|key| self.customizes(key)).and_then(|key| self.color(key))
     }
 
+    /// connectedPaneTabs.css `--modern-ui-connected-tab-border` of a panel or a side bar: the part's own
+    /// `connectedTabsBorder` (#351190), a side bar's `modernSideBar.border`, then `modernPanel.border`, `contrastBorder`
+    /// in high contrast.
+    pub fn connected_pane_tab_border(&self, panel: bool) -> Option<Rgba> {
+        let own = match panel {
+            true => self.color("panelTitle.connectedTabsBorder"),
+            false => self.color("sideBarTitle.connectedTabsBorder").or_else(|| self.color("modernSideBar.border")),
+        };
+        own.or_else(|| self.color(if self.kind.is_high_contrast() { "contrastBorder" } else { "modernPanel.border" }))
+    }
+
     /// `ColorThemeData.getColorCustomization`: the user's settings set the color.
     fn customizes(&self, key: &str) -> bool {
         matches!(self.custom_colors.get(key), Some(Some(_)))
@@ -1933,6 +1944,28 @@ mod tests {
         assert_eq!(resolve(json!({})), ["#cececeff", "#cececeff"]);
         assert_eq!(resolve(json!({ "tab.border": "#ff0000" })), ["#ff0000ff", "#cececeff"]);
         assert_eq!(resolve(json!({ "tab.border": "#ff0000", "tab.divider": "#00ff00" })), ["#00ff00ff", "#00ff00ff"]);
+    }
+
+    /// modernUI.contribution.test.ts "connected pane tab outlines can be customized independently of their frames and
+    /// each other": the panel's and the side bars' outlines each take their own color, the frame's otherwise.
+    #[test]
+    fn connected_pane_tab_outlines_can_be_customized_independently_of_their_frames_and_each_other() {
+        for (name, frame) in [("Dark Modern", "modernPanel.border"), ("Default High Contrast", "contrastBorder")] {
+            let mut theme = builtin_theme(name);
+            let default = theme.color(frame).map(hex);
+            let mut outlines = |colors: Value| {
+                theme.set_customizations(&colors, &json!({}));
+                [true, false].map(|panel| theme.connected_pane_tab_border(panel).map(hex))
+            };
+            let custom = Some("#555555ff".to_string());
+            let side_custom = Some("#777777ff".to_string());
+            assert_eq!(outlines(json!({})), [default.clone(), default.clone()], "{name}");
+            assert_eq!(outlines(json!({ "panelTitle.connectedTabsBorder": "#555555" })), [custom.clone(), default.clone()], "{name}");
+            assert_eq!(outlines(json!({ "sideBarTitle.connectedTabsBorder": "#777777" })), [default.clone(), side_custom.clone()], "{name}");
+            assert_eq!(outlines(json!({ "panelTitle.connectedTabsBorder": "#555555", "sideBarTitle.connectedTabsBorder": "#777777" })), [custom.clone(), side_custom.clone()], "{name}");
+            assert_eq!(outlines(json!({ "modernSideBar.border": "#345678" })), [default.clone(), Some("#345678ff".to_string())], "{name}");
+            assert_eq!(outlines(json!({ "modernSideBar.border": "#345678", "sideBarTitle.connectedTabsBorder": "#777777" })), [default, side_custom], "{name}");
+        }
     }
 
     /// suggestWidgetColors.test.ts "focused match highlights follow the source of the focused row background".
