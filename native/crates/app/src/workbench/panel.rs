@@ -408,7 +408,8 @@ impl Workbench {
     pub(super) fn panel_title_icon_turns(&self) -> f32 {
         match self.arrangement().panel {
             Position::Bottom => 0.,
-            Position::Right => -0.25,
+            // A quarter turn back, as 0.75: gpui's `percentage` asserts 0 to 1 in a debug build.
+            Position::Right => 0.75,
             Position::Left => 0.25,
             Position::Top => 0.5,
         }
