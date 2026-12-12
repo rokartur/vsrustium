@@ -504,6 +504,9 @@ impl Workbench {
         let button_focused = self.find.button_focus.values().any(|focus| focus.is_focused(window));
         context.insert("editorFocus".into(), json!(editor_focused || self.sticky_scroll.is_focused(window) || self.content_hover_focused(window) || self.standalone_color_picker_focus.is_focused(window) || find_focused || replace_focused || button_focused || self.rename_input_focused(window) || self.action_widget_in_editor_focused(window)));
         context.insert("editorTextFocus".into(), json!(editor_focused));
+        // editorPart.ts `EditorAreaFocusContext`, which a focused webview editor sets too (webview_editor_context).
+        // shortcut: only the text editor's and a webview editor's focus count, not the notebook list, tabs or breadcrumbs; follow focused_part when a binding needs them.
+        context.insert("editorAreaFocus".into(), context["editorFocus"].clone());
         context.insert("textInputFocus".into(), json!(editor_focused));
         // simpleCommentEditor.ts `ctxCommentEditorFocused`.
         let comment_editor = self.editors.active().is_some_and(|editor| editor.document().scheme == super::comments::INPUT_SCHEME);

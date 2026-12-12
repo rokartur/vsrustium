@@ -763,6 +763,9 @@ impl Workbench {
         if panel.custom.is_some() {
             context.insert("activeCustomEditorId".into(), json!(panel.view_type));
         }
+        if panel.focused {
+            context.insert("editorAreaFocus".into(), json!(true));
+        }
         context.insert("webviewFindWidgetEnabled".into(), json!(panel.find_enabled));
         context.insert("webviewFindWidgetVisible".into(), json!(panel.find_visible));
         context.insert("webviewFindWidgetFocused".into(), json!(panel.find_focused));
@@ -1030,6 +1033,11 @@ mod tests {
         let mut context = std::collections::HashMap::new();
         workbench.read_with(cx, |workbench, _| workbench.webview_editor_context(&mut context));
         assert_eq!(context.get("activeWebviewPanelId"), Some(&json!("preview")));
+        // editorPart.ts `EditorAreaFocusContext`: the page of a webview editor holds the focus (the PDF preview's find keys).
+        assert_eq!(context.get("editorAreaFocus"), None);
+        workbench.update(cx, |workbench, _| workbench.webview_panels.panels[0].focused = true);
+        workbench.read_with(cx, |workbench, _| workbench.webview_editor_context(&mut context));
+        assert_eq!(context.get("editorAreaFocus"), Some(&json!(true)));
 
         request("$disposeWebview", vec![json!("h1")], cx);
         assert!(workbench.read_with(cx, |workbench, _| workbench.webview_panels.panels.is_empty()));
