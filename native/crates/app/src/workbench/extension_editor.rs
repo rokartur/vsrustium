@@ -3,16 +3,18 @@
 //! Changelog render the extension's markdown in a webview with the upstream document styles; the Details tab
 //! has the Installation, Marketplace, Categories and Resources side panel.
 
+use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::LazyLock;
 
 use exthost::gallery::{Gallery, GalleryExtension};
-use gpui::{ClickEvent, Context, Div, FontWeight, MouseButton, Window, canvas, div, prelude::*, px};
+use gpui::{Bounds, ClickEvent, Context, Div, FontWeight, MouseButton, Pixels, Window, canvas, div, prelude::*, px};
 use super::markdown_document::{Sanitizer, highlight_markdown_code, render_markdown_document};
 use serde_json::{Value, json};
 
 use super::Workbench;
-use super::extension_features::{self, FeatureData};
+use super::extension_features::{self, ColumnWidths, FeatureData};
 use super::opener::{OpenOptions, Target};
 use crate::editor::TextDocument;
 use crate::extensions_model::Extension;
@@ -45,6 +47,10 @@ pub struct ExtensionEditor {
     feature: usize,
     /// The feature table's row under the mouse (`tr:not(:first-child):hover`).
     pub(super) hovered_feature_row: Option<usize>,
+    /// The box the selected feature's table fits to the width of (`table.parentElement`), as last drawn.
+    feature_content: Rc<Cell<Bounds<Pixels>>>,
+    /// The column widths of the feature table drawn last, by its feature's id: the manifest does not change.
+    feature_columns: RefCell<Option<(&'static str, Vec<ColumnWidths>)>>,
 }
 
 impl Workbench {
@@ -62,7 +68,7 @@ impl Workbench {
         } else {
             let document = TextDocument::from_text(EXTENSION_EDITOR_SCHEME, &path, "", "utf8".into(), None, &self.languages, &self.settings.lock().unwrap());
             self.extension_editors.retain(|editor| editor.path != path);
-            self.extension_editors.push(ExtensionEditor { id: id.clone(), path: path.clone(), gallery: extension.gallery.clone(), tab: Tab::Details, readme: None, changelog: None, webview: None, feature: 0, hovered_feature_row: None });
+            self.extension_editors.push(ExtensionEditor { id: id.clone(), path: path.clone(), gallery: extension.gallery.clone(), tab: Tab::Details, readme: None, changelog: None, webview: None, feature: 0, hovered_feature_row: None, feature_content: Rc::default(), feature_columns: RefCell::default() });
             self.editors.open(document, preview);
         }
         self.editors_changed(cx);
@@ -237,7 +243,7 @@ impl Workbench {
     }
 
     /// The body of an extension editor (extensionEditor.css `.extension-editor`).
-    pub(super) fn extension_editor_body(&self, path: &Path, cx: &mut Context<Self>) -> Div {
+    pub(super) fn extension_editor_body(&self, path: &Path, window: &Window, cx: &mut Context<Self>) -> Div {
         let Some(editor) = self.extension_editors.iter().find(|editor| editor.path == path) else { return div().flex_1() };
         let Some(extension) = self.editor_extension(editor) else { return div().flex_1() };
         let manifest = extension.local.as_ref().map(|local| local.description.clone());
@@ -252,7 +258,7 @@ impl Workbench {
         let content = match editor.tab {
             Tab::Details => self.extension_details(editor, &extension, cx),
             Tab::Changelog => self.extension_markdown_area(editor.webview.as_ref().map(|(_, webview)| webview), &editor.changelog, "No Changelog available."),
-            Tab::Features => self.extension_features(editor, &extension, manifest.as_deref(), cx),
+            Tab::Features => self.extension_features(editor, &extension, manifest.as_deref(), window, cx),
         };
         div()
             .flex_1()
@@ -510,7 +516,7 @@ impl Workbench {
     }
 
     /// Features (extensionFeaturesTab.ts): the contributed features on the left, the selected one's table or markdown on the right.
-    fn extension_features(&self, editor: &ExtensionEditor, extension: &Extension, manifest: Option<&Value>, cx: &mut Context<Self>) -> Div {
+    fn extension_features(&self, editor: &ExtensionEditor, extension: &Extension, manifest: Option<&Value>, window: &Window, cx: &mut Context<Self>) -> Div {
         let Some(manifest) = manifest else { return div().flex_1().child(div().ml(px(20.)).mt(px(13.)).child("No features contributed.")) };
         let features = extension_features::features(manifest, extension.running);
         if features.is_empty() {
@@ -549,10 +555,19 @@ impl Workbench {
                 self.feature_markdown("runtime-status", &markdown, cx)
             }
             _ => match extension_features::feature_data(manifest, id) {
-                FeatureData::Table { headers, rows } => self.feature_table(&editor.path, editor.hovered_feature_row, &headers, &rows, cx),
+                FeatureData::Table { headers, rows } => {
+                    let mut columns = editor.feature_columns.borrow_mut();
+                    if columns.as_ref().is_none_or(|(feature, _)| *feature != id) {
+                        *columns = Some((id, extension_features::feature_column_widths(&headers, &rows, window)));
+                    }
+                    let width = f32::from(editor.feature_content.get().size.width);
+                    let widths = extension_features::table_column_widths(&columns.as_ref().expect("measured above").1, width);
+                    self.feature_table(&editor.path, editor.hovered_feature_row, &headers, &rows, &widths, cx)
+                }
                 FeatureData::Markdown(markdown) => self.feature_markdown("feature-markdown", &markdown, cx),
             },
         };
+        let content = div().relative().debug_selector(|| "feature-content".into()).child(super::panel::size_tracker(editor.feature_content.clone())).child(content);
         let detail = div().id("feature-detail").p(px(12.)).flex().flex_col().child(div().text_size(px(15.6)).pb(px(12.)).child(label.to_owned())).child(content);
         // extensionFeaturesTab.ts `ExtensionFeatureView`: the body in a DomScrollableElement with the default options.
         let detail = self.dom_scrollable("feature-detail", None, detail, cx).flex_1();
@@ -745,5 +760,32 @@ mod tests {
         assert!(ran.borrow().is_empty(), "an installed extension's readme runs no command");
         click(&workbench, true, cx);
         assert_eq!(*ran.borrow(), ["update.showCurrentReleaseNotes"]);
+    }
+
+    /// extensionEditor.test.ts "wraps the long words of the tables of the Features tab when they would hide columns"
+    /// (#351603): in a narrow editor, the Settings table of Markdown Language Features keeps every column in view.
+    #[gpui::test]
+    fn the_features_tab_fits_its_table_to_a_narrow_editor(cx: &mut gpui::TestAppContext) {
+        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let theme = crate::theme::load_theme(&[exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+        let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
+        cx.simulate_resize(gpui::size(px(900.), px(600.)));
+        let markdown = exthost::scan::scan_extension(&app_root.join("extensions/markdown-language-features"), true).unwrap();
+        workbench.update_in(cx, |workbench, window, cx| {
+            let settings = extension_features::features(&markdown.description, false).iter().position(|(id, _)| *id == "configuration").expect("the extension has settings");
+            workbench.extensions_viewlet.installed = vec![markdown];
+            let extension = workbench.find_extension("vscode.markdown-language-features").unwrap();
+            workbench.open_extension_editor(extension, false, window, cx);
+            let path = workbench.extension_editors[0].path.clone();
+            workbench.switch_extension_tab(&path, Tab::Features, window, cx);
+            workbench.extension_editors[0].feature = settings;
+            workbench.set_part_hidden(super::super::layout::Part::SideBar, true, cx);
+        });
+        cx.run_until_parked();
+        let content = cx.debug_bounds("feature-content").expect("the Features tab draws the feature");
+        for (column, selector) in ["feature-header-0", "feature-header-1", "feature-header-2"].into_iter().enumerate() {
+            let header = cx.debug_bounds(selector).expect("the table draws its header");
+            assert!(header.right() <= content.right(), "column {column} ends at {:?}, past the feature at {:?}", header.right(), content.right());
+        }
     }
 }
