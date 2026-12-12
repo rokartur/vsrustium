@@ -1733,7 +1733,7 @@ impl Workbench {
                 .cursor_pointer()
                 .child(self.composite_hover(title, command, hover))
                 .relative()
-                .children(self.container_activity_badge(command))
+                .children(self.container_activity_badge(command, false))
                 .when(view.is_some(), |icon| icon.on_click(cx.listener(move |workbench, event: &ClickEvent, window, cx| workbench.activity_item_clicked(active, command, event, window, cx))));
             (command, item)
         }).collect();
