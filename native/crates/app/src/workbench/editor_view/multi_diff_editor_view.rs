@@ -19,7 +19,7 @@ use crate::diff_editor::unchanged_regions::{RevealPreference, UnchangedDrag};
 use super::{EditorMetrics, Workbench};
 use crate::commands::Outcome;
 use crate::contextkey::Expr;
-use crate::diff_editor::{Side, ZoneSide, diff_options};
+use crate::diff_editor::{Side, ZoneSide, diff_options, sash_left};
 use crate::editor::{EditReason, OpenEditor, Position, Scroll, TextDocument, Viewport, expand_tabs, split_query, uri_value};
 use crate::workbench::comment_thread_floating::FloatingHost;
 use crate::workbench::comment_thread_floating_layout::Span;
@@ -93,6 +93,11 @@ pub(in crate::workbench) struct MultiDiffSash {
     hovered: bool,
     hover: Option<gpui::Task<()>>,
     drag: Option<(f32, f32)>,
+    /// A file's split sash (diffEditorSash.ts): the file whose sash shows its hover border, the pending hover, and
+    /// the dragged one's file, the pointer's x and the sash's left at the press.
+    split_hovered: Option<usize>,
+    split_hover: Option<gpui::Task<()>>,
+    split_drag: Option<(usize, f32, f32)>,
 }
 
 /// An open layout debug log: the multi diff editor's model id, the log model's path and the state it last wrote.
@@ -125,6 +130,13 @@ impl Workbench {
             });
         }
         self.commands.register("multiDiffEditor.goToFile", |workbench, args, window, cx| workbench.go_to_multi_diff_file(args, window, cx));
+        // actions.ts `ToggleSyncSplitViewAction` (#350132).
+        self.commands.register("multiDiffEditor.toggleSyncSplitView", |workbench, _, _, cx| {
+            let synced = workbench.setting("multiDiffEditor.syncSplitView") != json!(false);
+            workbench.update_setting("multiDiffEditor.syncSplitView", json!(!synced));
+            cx.notify();
+            Outcome::done()
+        });
         // actions.ts `ToggleFileListAction` (`toggleMultiDiffEditorFileList`) and `FocusFileListAction`, which shows a hidden list.
         for (id, toggle) in [("multiDiffEditor.toggleFileList", true), ("multiDiffEditor.focusFileList", false)] {
             self.commands.register(id, move |workbench, _, window, cx| {
@@ -472,6 +484,7 @@ impl Workbench {
     pub(in crate::workbench) fn update_multi_diff_editor(&mut self) {
         let Some(id) = self.editors.active_tab().map(|tab| tab.model_id).filter(|id| self.editors.multi_diffs.contains_key(id)) else { return };
         let mut input = self.editors.multi_diffs.remove(&id).expect("checked above");
+        input.set_split_synced(self.setting("multiDiffEditor.syncSplitView") != json!(false));
         let options = diff_options(|key| self.setting(key));
         let count = |key: &str| self.setting(key).as_u64().unwrap_or(3) as usize;
         let (min_hidden, min_context) = (count("diffEditor.hideUnchangedRegions.minimumLineCount"), count("diffEditor.hideUnchangedRegions.contextLineCount"));
@@ -999,6 +1012,87 @@ impl Workbench {
         .into_any_element()
     }
 
+    /// diffEditorSash.ts `DiffEditorSash` of file `index`, its left at `left` in the file's editor: a drag moves the
+    /// split, a double click gives back the default (`resetSash`). Both resize every file while
+    /// `multiDiffEditor.syncSplitView` is on (#350132).
+    fn multi_diff_split_sash(&self, index: usize, left: f32, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+        let size = self.sash_size();
+        let hover = self.sash_hover_size();
+        let id = gpui::SharedString::from(format!("multi-diff-split-sash-{index}"));
+        let active = self.multi_diff_sash.split_hovered == Some(index) || self.multi_diff_sash.split_drag.is_some_and(|drag| drag.0 == index);
+        div()
+            .id(id.clone())
+            .debug_selector({
+                let id = id.clone();
+                move || id.to_string()
+            })
+            .absolute()
+            .w(px(size))
+            .cursor(gpui::CursorStyle::ResizeColumn)
+            .children(self.sash_highlight(id, active, div().absolute().top_0().bottom_0().left(px((size - hover) / 2.)).w(px(hover)).rounded(px(hover / 2.))))
+            .on_hover(cx.listener(move |workbench, over: &bool, window, cx| {
+                let sash = &mut workbench.multi_diff_sash;
+                sash.split_hovered = sash.split_hovered.filter(|hovered| *hovered != index);
+                sash.split_hover = None;
+                if *over {
+                    let delay = workbench.sash_hover_delay();
+                    workbench.multi_diff_sash.split_hover = Some(cx.spawn_in(window, async move |workbench, cx| {
+                        cx.background_executor().timer(delay).await;
+                        let _ = workbench.update(cx, |workbench, cx| {
+                            workbench.multi_diff_sash.split_hovered = Some(index);
+                            cx.notify();
+                        });
+                    }));
+                }
+                cx.notify();
+            }))
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(move |workbench, event: &gpui::MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    if event.click_count == 2 {
+                        workbench.multi_diff_sash.split_drag = None;
+                        workbench.active_multi_diff_mut().expect("drawn for the active multi diff editor").resize_split(index, None);
+                    } else {
+                        workbench.multi_diff_sash.split_drag = Some((index, f32::from(event.position.x), left));
+                    }
+                    cx.notify();
+                }),
+            )
+    }
+
+    /// Follows the pointer anywhere in the window while a file's split sash drags.
+    fn multi_diff_split_sash_drag(&self, cx: &mut Context<Self>) -> AnyElement {
+        let workbench = cx.entity();
+        canvas(
+            |_, _, _| (),
+            move |_, _, window, _| {
+                let moved = workbench.clone();
+                window.on_mouse_event(move |event: &gpui::MouseMoveEvent, _, _, cx| {
+                    moved.update(cx, |workbench, cx| workbench.drag_multi_diff_split_sash(f32::from(event.position.x), cx));
+                });
+                let released = workbench.clone();
+                window.on_mouse_event(move |_: &gpui::MouseUpEvent, _, _, cx| {
+                    released.update(cx, |workbench, cx| {
+                        workbench.multi_diff_sash.split_drag = None;
+                        cx.notify();
+                    });
+                });
+            },
+        )
+        .size_0()
+        .into_any_element()
+    }
+
+    /// `SashLayout.sashLeft`'s setter: the ratio is the dragged left over the width, clamped when read.
+    fn drag_multi_diff_split_sash(&mut self, x: f32, cx: &mut Context<Self>) {
+        let Some((index, start_x, start_left)) = self.multi_diff_sash.split_drag else { return };
+        let width = self.multi_diff_width();
+        let Some(input) = self.active_multi_diff_mut() else { return };
+        input.resize_split(index, Some((start_left + x - start_x) / width));
+        cx.notify();
+    }
+
     fn drag_multi_diff_file_list_sash(&mut self, x: f32, left: bool, cx: &mut Context<Self>) {
         let Some((start, start_width)) = self.multi_diff_sash.drag else { return };
         let Some(input) = self.editors.active_multi_diff() else { return };
@@ -1178,6 +1272,7 @@ impl Workbench {
         let (scroll_top, height) = (input.scroll_top, input.view_height.get());
         let visible = |top: f32, bottom: f32| bottom >= scroll_top && top <= scroll_top + height;
         let (mut editors, mut rows, mut placeholders, mut gutters, mut headers, mut lines) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        let mut sashes = Vec::new();
         let focused = self.editor_focus.is_focused(window);
         let panel_border = self.color("panel.border");
         let mut file_top = 0.;
@@ -1195,10 +1290,14 @@ impl Workbench {
                 if !file.unloadable && !file.collapsed {
                     // multiDiffEditorWidgetImpl.ts `render`: at most the view's height, scrolled to stay in view.
                     let editor_height = (file_height - variant.header_height - variant.content_bottom_padding).min(height);
+                    let editor_top = top + file.synced_scroll - scroll_top;
                     for (side, left, width) in self.multi_diff_columns(file, side_by_side, metrics) {
                         let Some(editor) = file.editor(side) else { continue };
-                        let area = div().absolute().top(px(top + file.synced_scroll - scroll_top)).left(px(inset + left)).w(px(width)).h(px(editor_height)).flex().bg(self.color("editor.background"));
+                        let area = div().absolute().top(px(editor_top)).left(px(inset + left)).w(px(width)).h(px(editor_height)).flex().bg(self.color("editor.background"));
                         editors.push(area.children(self.code_editor_area(editor, window, cx)));
+                    }
+                    if side_by_side {
+                        sashes.push(self.multi_diff_split_sash(index, split.0 + split.1, cx).top(px(editor_top)).h(px(editor_height)).left(px(inset + split.0 + split.1 - self.sash_size() / 2.)));
                     }
                 }
                 gutters.extend(self.multi_diff_gutter(index, file, &file_rows, side_by_side, cursor, top - scroll_top, height, cx));
@@ -1257,6 +1356,8 @@ impl Workbench {
             .children(placeholders)
             .children(gutters)
             .children(floating)
+            .children(sashes)
+            .when(self.multi_diff_sash.split_drag.is_some(), |body| body.child(self.multi_diff_split_sash_drag(cx)))
             .children(headers)
             .children(lines)
             .child(self.list_scroll_layer(ListId::MultiDiff(id), cx))
@@ -1272,14 +1373,15 @@ impl Workbench {
     }
 
     /// diffEditorWidget.ts layout of a file's diff editor without an overview ruler (`renderOverviewRuler: false`):
-    /// side by side the original left of the sash at half the width, less the gutter; inline no original. Returns the
-    /// original's width and the gutter's, which the modified editor follows.
+    /// side by side the original left of the sash at the file's split ratio, less the gutter; inline no original.
+    /// Returns the original's width and the gutter's, which the modified editor follows.
     fn multi_diff_split(&self, file: &FileDiff, side_by_side: bool) -> (f32, f32) {
         let gutter_width = self.gutter_width(&self.multi_diff_hunk_actions(file, side_by_side));
-        match side_by_side {
-            true => ((self.multi_diff_width() / 2.).floor() - gutter_width, gutter_width),
-            false => (0., gutter_width),
+        if !side_by_side {
+            return (0., gutter_width);
         }
+        let ratio = self.editors.active_multi_diff().and_then(|input| input.split_ratio_of(file));
+        (sash_left(ratio, self.multi_diff_width()) - gutter_width, gutter_width)
     }
 
     /// The hunk toolbar actions in a file's diff editor, whose scoped context keys name its sides.

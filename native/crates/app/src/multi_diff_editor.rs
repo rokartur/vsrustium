@@ -77,6 +77,10 @@ pub struct MultiDiffInput {
     pub collapsed_folders: HashSet<PathBuf>,
     /// The file and the unchanged region bar the pointer drags.
     pub unchanged_drag: Option<(usize, UnchangedDrag)>,
+    /// multiDiffEditorWidget.ts `_splitViewRatio`: the split ratio the user chose last in any file.
+    pub split_ratio: Option<f32>,
+    /// `multiDiffEditor.syncSplitView` as last read, `None` before the first read.
+    split_synced: Option<bool>,
 }
 
 /// A row of the file list: a file by its index, or a tree folder by its path relative to the tree's root.
@@ -115,6 +119,8 @@ pub struct FileDiff {
     /// The breadcrumbs source: the modified model's outline and the model version it was asked for.
     pub symbols: Vec<OutlineSymbol>,
     pub symbols_version: Option<u32>,
+    /// `lastTemplateData.splitViewRatio`: the split ratio the user chose in this file, `None` for the default.
+    pub split_ratio: Option<f32>,
 }
 
 /// One row of a file's diff: lines of the original and modified models (0-based) drawn side by side, `None` where
@@ -143,7 +149,32 @@ impl Row {
 
 impl MultiDiffInput {
     pub fn new(source: Option<Side>, label: Option<String>, files: Vec<FileDiff>) -> Self {
-        MultiDiffInput { source, label, files, scroll_top: 0., view_height: Rc::default(), view_bounds: Rc::default(), body_width: Rc::default(), context_keys: Vec::new(), cursor: None, hovered_header: None, original_focused: false, file_list_focus: None, collapsed_folders: HashSet::new(), unchanged_drag: None }
+        MultiDiffInput { source, label, files, scroll_top: 0., view_height: Rc::default(), view_bounds: Rc::default(), body_width: Rc::default(), context_keys: Vec::new(), cursor: None, hovered_header: None, original_focused: false, file_list_focus: None, collapsed_folders: HashSet::new(), unchanged_drag: None, split_ratio: None, split_synced: None }
+    }
+
+    /// The split ratio `file`'s diff editor uses, `None` for the default: the shared one while synced.
+    pub fn split_ratio_of(&self, file: &FileDiff) -> Option<f32> {
+        match self.split_synced {
+            Some(true) => self.split_ratio,
+            _ => file.split_ratio,
+        }
+    }
+
+    /// A sash drag or reset in file `index` (`onDidResizeSplitView`) sets its ratio and the shared one.
+    pub fn resize_split(&mut self, index: usize, ratio: Option<f32>) {
+        self.files[index].split_ratio = ratio;
+        self.split_ratio = ratio;
+    }
+
+    /// multiDiffEditorWidgetImpl.ts: files keep the shared ratio once they stop being synced, also when the setting
+    /// turned off while the editor was not active.
+    pub fn set_split_synced(&mut self, synced: bool) {
+        if self.split_synced == Some(true) && !synced {
+            for file in &mut self.files {
+                file.split_ratio = self.split_ratio;
+            }
+        }
+        self.split_synced = Some(synced);
     }
 
     /// `MultiDiffEditorInput` name: the label, else "Multi Diff Editor", with the file count.
@@ -317,7 +348,7 @@ pub fn sticky_header_top(file_top: f32, file_height: f32, scroll_top: f32, heade
 
 impl FileDiff {
     pub fn new(original: Option<Side>, modified: Option<Side>, go_to_file: Option<Value>) -> Self {
-        FileDiff { original, modified, go_to_file, go_to_file_title: None, collapsed: false, diff: None, unchanged: Vec::new(), unchanged_key: None, unloadable: false, room: (0., 0.), original_editor: None, modified_editor: None, placed_zones: (Vec::new(), Vec::new()), synced_scroll: 0., find_space: (0., 0.), symbols: Vec::new(), symbols_version: None }
+        FileDiff { original, modified, go_to_file, go_to_file_title: None, collapsed: false, diff: None, unchanged: Vec::new(), unchanged_key: None, unloadable: false, room: (0., 0.), original_editor: None, modified_editor: None, placed_zones: (Vec::new(), Vec::new()), synced_scroll: 0., find_space: (0., 0.), symbols: Vec::new(), symbols_version: None, split_ratio: None }
     }
 
     pub fn editor(&self, side: ZoneSide) -> Option<&OpenEditor> {

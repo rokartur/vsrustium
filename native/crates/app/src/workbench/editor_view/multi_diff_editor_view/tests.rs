@@ -31,6 +31,11 @@ fn file_uri(path: &Path) -> Value {
     crate::editor::uri_value("file", path)
 }
 
+/// A point in the left quarter of a row as wide as the file: its center is under the split sash.
+fn off_the_sash(bounds: gpui::Bounds<gpui::Pixels>) -> gpui::Point<gpui::Pixels> {
+    gpui::point(bounds.origin.x + bounds.size.width / 4., bounds.center().y)
+}
+
 #[gpui::test]
 fn open_multi_diff_editor_shows_every_file_and_collapses_them(cx: &mut TestAppContext) {
     let (dir, workbench, receiver, cx) = workbench_in("multi-diff-open", cx);
@@ -783,18 +788,18 @@ fn unchanged_bars_drag_and_the_breadcrumbs_reveal_their_symbol(cx: &mut TestAppC
     };
     let (_, _, scroll) = state(cx);
 
-    let bottom = cx.debug_bounds("multi-diff-hidden-0-1-bottom").expect("the second region's bottom bar draws").center();
+    let bottom = off_the_sash(cx.debug_bounds("multi-diff-hidden-0-1-bottom").expect("the second region's bottom bar draws"));
     cx.simulate_mouse_down(bottom, MouseButton::Left, Modifiers::none());
     cx.simulate_mouse_move(point(bottom.x, bottom.y - px(line_height * 3.)), MouseButton::Left, Modifiers::none());
     cx.simulate_mouse_up(point(bottom.x, bottom.y - px(line_height * 3.)), MouseButton::Left, Modifiers::none());
     assert_eq!(state(cx), (0, 3, scroll + line_height * 3.), "a drag up shows a line per line height above the line below the region, which stays in place");
     draw(cx);
-    let bottom = cx.debug_bounds("multi-diff-hidden-0-1-bottom").unwrap().center();
+    let bottom = off_the_sash(cx.debug_bounds("multi-diff-hidden-0-1-bottom").unwrap());
     cx.simulate_mouse_down(bottom, MouseButton::Left, Modifiers::none());
     cx.simulate_mouse_up(bottom, MouseButton::Left, Modifiers::none());
     assert_eq!(state(cx), (0, 23, scroll + line_height * 23.), "a press shows revealLineCount more lines");
     draw(cx);
-    let top = cx.debug_bounds("multi-diff-hidden-0-1-top").unwrap().center();
+    let top = off_the_sash(cx.debug_bounds("multi-diff-hidden-0-1-top").unwrap());
     cx.simulate_mouse_down(top, MouseButton::Left, Modifiers::none());
     cx.simulate_mouse_move(point(top.x, top.y + px(line_height * 2.)), MouseButton::Left, Modifiers::none());
     cx.simulate_mouse_up(point(top.x, top.y + px(line_height * 2.)), MouseButton::Left, Modifiers::none());
@@ -844,7 +849,7 @@ fn the_cards_variant_is_the_default_and_its_disclosure_toggles_the_region(cx: &m
     let click = |selector: &'static str, cx: &mut VisualTestContext| {
         cx.update(|window, _| window.refresh());
         cx.run_until_parked();
-        let at = cx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector} draws")).center();
+        let at = off_the_sash(cx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector} draws")));
         cx.simulate_click(at, Modifiers::none());
     };
     click("multi-diff-hidden-0-0-toggle", cx);
@@ -854,7 +859,7 @@ fn the_cards_variant_is_the_default_and_its_disclosure_toggles_the_region(cx: &m
     workbench.update(cx, |workbench, _| workbench.active_multi_diff_mut().unwrap().files[0].unchanged[0].show_all());
     cx.update(|window, _| window.refresh());
     cx.run_until_parked();
-    let bar = cx.debug_bounds("multi-diff-hidden-0-0-top").expect("the bar of a region shown whole draws").center();
+    let bar = off_the_sash(cx.debug_bounds("multi-diff-hidden-0-0-top").expect("the bar of a region shown whole draws"));
     cx.simulate_mouse_down(bar, MouseButton::Left, Modifiers::none());
     cx.simulate_mouse_up(bar, MouseButton::Left, Modifiers::none());
     assert_eq!(region(cx).hidden_modified().len(), 46, "a press on the bar of a region shown whole collapses it");
@@ -879,5 +884,93 @@ fn the_file_list_context_keys_follow_the_active_editor(cx: &mut TestAppContext) 
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("_workbench.openMultiDiffEditor", vec![options], window, cx)));
     cx.run_until_parked();
     assert_eq!((shown, other_editor_active, read(cx)), ([true, true], [false, false], [true, true]));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// multiDiffEditorWidget.test.ts 'resizes the split of all files together while it is synced' (#350118, #350132):
+/// a file's sash moves its own split; while `multiDiffEditor.syncSplitView` is on every file takes the split chosen
+/// last, and once it turns off each keeps it. A double click gives back the default.
+#[gpui::test]
+fn the_sash_resizes_a_files_split_and_every_files_while_synced(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, MouseButton, point};
+    let (dir, workbench, _receiver, cx) = workbench_in("multi-diff-split-sash", cx);
+    let mut resources = Vec::new();
+    for index in 0..4 {
+        std::fs::write(dir.join(format!("o{index}.txt")), "one\ntwo").unwrap();
+        std::fs::write(dir.join(format!("m{index}.txt")), "one\nTWO").unwrap();
+        resources.push(json!({ "originalUri": file_uri(&dir.join(format!("o{index}.txt"))), "modifiedUri": file_uri(&dir.join(format!("m{index}.txt"))) }));
+    }
+    let set_synced = |synced: bool, cx: &mut VisualTestContext| {
+        workbench.update(cx, |workbench, cx| {
+            workbench.settings.lock().unwrap().update_value_derived("multiDiffEditor.syncSplitView", Some(&json!(synced))).unwrap();
+            cx.notify();
+        });
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+    };
+    set_synced(false, cx);
+    let options = json!({ "title": "Changes", "resources": resources });
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("_workbench.openMultiDiffEditor", vec![options], window, cx)));
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let (side_by_side, width) = workbench.read_with(cx, |workbench, _| (workbench.diff_side_by_side(), workbench.multi_diff_width()));
+    assert!(side_by_side);
+    let ratios = |cx: &mut VisualTestContext| {
+        workbench.read_with(cx, |workbench, _| {
+            let input = workbench.editors.active_multi_diff().unwrap();
+            input.files.iter().map(|file| input.split_ratio_of(file)).collect::<Vec<_>>()
+        })
+    };
+    let drag = |index: usize, delta: f32, cx: &mut VisualTestContext| {
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        let sash = cx.debug_bounds(format!("multi-diff-split-sash-{index}").leak()).expect("the file's sash draws").center();
+        let to = sash + point(px(delta), px(0.));
+        cx.simulate_mouse_down(sash, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(to, Some(MouseButton::Left), Modifiers::none());
+        cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+    };
+    let sash_left = |ratio| crate::diff_editor::sash_left(ratio, width);
+    let half = sash_left(None);
+    let resize_all_checked = |cx: &mut VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, _| {
+            let context = workbench.key_context(window);
+            let actions = crate::menus::menu_actions(&workbench.menus, crate::menus::MenuId::EditorTitle, &context);
+            actions.into_iter().find_map(|action| match action {
+                crate::menus::MenuAction::Command { id, checked, .. } if id == "multiDiffEditor.toggleSyncSplitView" => Some(checked),
+                _ => None,
+            })
+        })
+    };
+    assert_eq!(resize_all_checked(cx), Some(false), "Resize All Diffs Together is in the title's menu");
+    let left = Some((half - 120.) / width);
+    let right = Some((sash_left(left) + 180.) / width);
+    let left_again = Some((sash_left(right) - 180.) / width);
+
+    drag(0, -120., cx);
+    assert_eq!(ratios(cx), [left, None, None, None], "not synced, the file alone");
+    set_synced(true, cx);
+    assert_eq!(ratios(cx), [left; 4], "synced to the last resize");
+    assert_eq!(resize_all_checked(cx), Some(true));
+    drag(1, 180., cx);
+    assert_eq!(ratios(cx), [right; 4], "resized together");
+    set_synced(false, cx);
+    assert_eq!(ratios(cx), [right; 4], "each file keeps the synced split");
+    drag(3, -180., cx);
+    assert_eq!(ratios(cx), [right, right, right, left_again], "resized alone");
+    set_synced(true, cx);
+    set_synced(false, cx);
+    assert_eq!(ratios(cx), [left_again; 4], "turned off after a resize alone: the split chosen last");
+
+    let split = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.multi_diff_split(&workbench.editors.active_multi_diff().unwrap().files[2], true));
+    let (original, gutter) = split(cx);
+    assert_eq!(original + gutter, sash_left(left_again), "the original side ends at the sash");
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let sash = cx.debug_bounds("multi-diff-split-sash-2").unwrap().center();
+    cx.simulate_event(gpui::MouseDownEvent { button: MouseButton::Left, position: sash, modifiers: Modifiers::none(), click_count: 2, first_mouse: false });
+    cx.simulate_mouse_up(sash, MouseButton::Left, Modifiers::none());
+    assert_eq!(ratios(cx), [left_again, left_again, None, left_again], "a double click resets the file's split");
+    assert_eq!(split(cx).0 + gutter, half);
     std::fs::remove_dir_all(dir).unwrap();
 }

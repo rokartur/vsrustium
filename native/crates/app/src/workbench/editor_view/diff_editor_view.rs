@@ -30,8 +30,6 @@ const DIFF_OVERVIEW_WIDTH: f32 = 30.;
 const ONE_OVERVIEW_WIDTH: f32 = 15.;
 /// diffEditorOptions.ts `renderSideBySideInlineBreakpoint`.
 const INLINE_BREAKPOINT: f32 = 900.;
-/// diffEditorSash.ts `MINIMUM_EDITOR_WIDTH`.
-const MINIMUM_EDITOR_WIDTH: f32 = 100.;
 
 /// The Remove Limit action of the stopped-early prompt (an inline action upstream).
 const REMOVE_DIFF_LIMIT: &str = "_diffEditor.removeComputationLimit";
@@ -613,8 +611,7 @@ impl Workbench {
     /// (diffEditorWidget.ts), less the gutter taken from the original editor.
     fn diff_original_pane_width(&self, input: &DiffInput) -> f32 {
         let width = self.editors.diff_part_width.get() - if input.embedded { 0. } else { DIFF_OVERVIEW_WIDTH };
-        let sash_left = (width / 2.).floor().clamp(MINIMUM_EDITOR_WIDTH.min(width / 2.), (width - MINIMUM_EDITOR_WIDTH).max(width / 2.));
-        sash_left - self.diff_gutter_width(input)
+        crate::diff_editor::sash_left(None, width) - self.diff_gutter_width(input)
     }
 
     /// The diff side editor without the focus, for its floating comment widgets: the original side by side
