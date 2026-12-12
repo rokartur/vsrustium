@@ -1113,7 +1113,13 @@ impl Workbench {
     }
 
     /// `_onHeaderPointerDown`: dragging the title moves the widget; a double click puts it back (`_onHeaderDoubleClick`).
-    fn start_floating_drag(&mut self, key: WidgetKey, event: &MouseDownEvent, cx: &mut Context<Self>) {
+    fn start_floating_drag(&mut self, key: WidgetKey, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // 1.150.0 (#350534): grabbing the title of a widget without the focus focuses its comments.
+        if let Some(widget) = self.comments.widgets.iter().find(|widget| (widget.controller, widget.thread, widget.model_id) == key)
+            && !self.focus_in_floating_widget(widget, window)
+        {
+            self.focus_comment_thread(key.0, key.1, window, cx);
+        }
         let line_height = self.editors.viewport.line_height;
         let docked = self.floating_widget_mut(key).is_some_and(|floating| floating.docked);
         if event.click_count == 2 {
@@ -1354,7 +1360,7 @@ impl Workbench {
             .overflow_hidden()
             // review.css: a docked widget's title bar isn't dragged.
             .cursor(if floating.docked { CursorStyle::Arrow } else if dragging { CursorStyle::ClosedHand } else { CursorStyle::OpenHand })
-            .on_mouse_down(MouseButton::Left, cx.listener(move |workbench, event: &MouseDownEvent, _, cx| workbench.start_floating_drag(key, event, cx)))
+            .on_mouse_down(MouseButton::Left, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| workbench.start_floating_drag(key, event, window, cx)))
             // review.css 1.148.0: the title bar sits on the widget's background.
             .py(px(HEAD_PADDING))
             .child(self.comment_thread_head(widget, thread, head_row, None, true, window, cx));

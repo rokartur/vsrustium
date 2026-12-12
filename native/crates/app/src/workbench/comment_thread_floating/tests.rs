@@ -277,6 +277,13 @@ fn a_floating_thread_without_a_label_is_titled_discussion(cx: &mut TestAppContex
     assert_eq!((floating_title.as_str(), zone_title.as_str()), ("Discussion", ""));
     let head = cx.debug_bounds("comment-thread-floating-head").unwrap();
     assert_eq!(head.size.height, px((line_height * 1.2).ceil() + 8.));
+
+    // Grabbing the title focuses the thread's comments.
+    cx.simulate_mouse_down(head.center(), MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(head.center(), MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    let focused = workbench.update_in(cx, |workbench, window, _| (workbench.comments.focused_thread, workbench.comments.thread_focus.is_focused(window)));
+    assert_eq!(focused, (Some((1, 7, None)), true));
     std::fs::remove_dir_all(dir).unwrap();
 }
 
